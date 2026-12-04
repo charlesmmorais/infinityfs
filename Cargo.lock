@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-backends"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "grammers-client",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-cli"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-vfs"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "fuser",
  "infinityfs-backends",
