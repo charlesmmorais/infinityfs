@@ -1,0 +1,26 @@
+[package]
+name = "infinityfs-cli"
+description = "Linha de comando do InfinityFS."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "infinityfs"
+path = "src/main.rs"
+
+[features]
+default = ["telegram"]
+telegram = ["infinityfs-backends/telegram"]
+
+[dependencies]
+infinityfs-core.workspace = true
+infinityfs-backends.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rpassword.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

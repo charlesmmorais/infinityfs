@@ -1,0 +1,516 @@
+//! `infinityfs` — linha de comando do InfinityFS (v0.1: motor de armazenamento).
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use infinityfs_backends::LocalBackend;
+use infinityfs_core::engine::DEFAULT_CHUNK_SIZE;
+use infinityfs_core::{normalize_path, Engine, EngineOptions, MetadataStore, StorageBackend};
+
+const DB_FILE: &str = "index.db";
+const SESSION_FILE: &str = "telegram.session";
+
+#[derive(Parser)]
+#[command(name = "infinityfs", version, about = "Sistema de arquivos virtual, criptografado e independente de provedor")]
+struct Cli {
+    /// Pasta do repositório (índice SQLite, sessão do Telegram).
+    #[arg(long, global = true, env = "INFINITYFS_REPO")]
+    repo: Option<PathBuf>,
+
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum BackendKind {
+    Local,
+    #[cfg(feature = "telegram")]
+    Telegram,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Cria um repositório novo.
+    Init {
+        #[arg(long, value_enum)]
+        backend: BackendKind,
+        /// [local] Pasta onde os blocos serão guardados.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// [telegram] api_id obtido em https://my.telegram.org.
+        #[arg(long, env = "TG_API_ID")]
+        api_id: Option<i32>,
+        /// [telegram] Destino: "me" (Mensagens Salvas) ou "@canal".
+        #[arg(long, default_value = "me")]
+        target: String,
+        /// Tamanho dos blocos em MiB.
+        #[arg(long, default_value_t = (DEFAULT_CHUNK_SIZE / 1024 / 1024) as u32)]
+        chunk_mib: u32,
+        /// Nível de compressão zstd (1–22) ou 0 para desativar.
+        #[arg(long, default_value_t = 3)]
+        compression: i32,
+        /// Não cifrar os blocos (NÃO recomendado para backends remotos).
+        #[arg(long)]
+        no_encryption: bool,
+    },
+    /// Faz login no Telegram (uma vez por repositório).
+    #[cfg(feature = "telegram")]
+    Login {
+        /// Telefone em formato internacional, ex.: +5561999999999.
+        #[arg(long)]
+        phone: String,
+        /// api_hash obtido em https://my.telegram.org (não é salvo).
+        #[arg(long, env = "TG_API_HASH", hide_env_values = true)]
+        api_hash: String,
+    },
+    /// Envia arquivos ou pastas.
+    Put {
+        /// Arquivos ou pastas locais.
+        #[arg(required = true)]
+        sources: Vec<PathBuf>,
+        /// Pasta virtual de destino.
+        #[arg(long, short, default_value = "/")]
+        dest: String,
+    },
+    /// Baixa um arquivo ou pasta virtual.
+    Get {
+        vpath: String,
+        /// Destino local (padrão: pasta atual).
+        local: Option<PathBuf>,
+    },
+    /// Lista arquivos.
+    Ls {
+        #[arg(default_value = "/")]
+        prefix: String,
+        /// Mostra hash e datas.
+        #[arg(long, short)]
+        long: bool,
+    },
+    /// Remove arquivos do índice (use `gc` para liberar os blocos no backend).
+    Rm {
+        #[arg(required = true)]
+        vpaths: Vec<String>,
+    },
+    /// Move/renomeia um arquivo virtual.
+    Mv { src: String, dst: String },
+    /// Mostra estatísticas do repositório.
+    Info,
+    /// Baixa e confere a integridade de todos os blocos.
+    Verify {
+        #[arg(default_value = "/")]
+        prefix: String,
+    },
+    /// Apaga do backend os blocos que não são mais usados.
+    Gc,
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run(Cli::parse()).await {
+        eprintln!("erro: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let repo = cli.repo.unwrap_or_else(default_repo);
+    match cli.cmd {
+        Cmd::Init { backend, path, api_id, target, chunk_mib, compression, no_encryption } => {
+            std::fs::create_dir_all(&repo)?;
+            let meta = MetadataStore::open(&repo.join(DB_FILE))?;
+            if meta.get_meta_str("format_version")?.is_some() {
+                bail!("já existe um repositório em {}", repo.display());
+            }
+            let backend: Box<dyn StorageBackend> = match backend {
+                BackendKind::Local => {
+                    let path = path.ok_or_else(|| anyhow!("--path é obrigatório para o backend local"))?;
+                    let path = std::path::absolute(&path)?;
+                    meta.set_meta("local.path", path.to_string_lossy().as_bytes())?;
+                    Box::new(LocalBackend::new(path)?)
+                }
+                #[cfg(feature = "telegram")]
+                BackendKind::Telegram => {
+                    use infinityfs_backends::{TelegramBackend, TelegramTarget};
+                    let api_id = api_id.ok_or_else(|| anyhow!("--api-id (ou TG_API_ID) é obrigatório"))?;
+                    let target = TelegramTarget::parse(&target);
+                    meta.set_meta("telegram.api_id", api_id.to_string())?;
+                    meta.set_meta("telegram.target", target.as_config())?;
+                    Box::new(TelegramBackend::connect(&repo.join(SESSION_FILE), api_id, target).await?)
+                }
+            };
+            let _ = (&api_id, &target); // usados só com o backend telegram
+
+            let passphrase = if no_encryption {
+                eprintln!("aviso: repositório SEM criptografia — o provedor poderá ler seus arquivos.");
+                None
+            } else {
+                Some(new_passphrase()?)
+            };
+            let opts = EngineOptions {
+                chunk_size: chunk_mib as usize * 1024 * 1024,
+                compression_level: (compression > 0).then_some(compression),
+            };
+            let engine = Engine::init(meta, backend, passphrase.as_deref(), opts)?;
+            println!(
+                "Repositório criado em {} (backend: {}, criptografia: {}, blocos de {} MiB)",
+                repo.display(),
+                engine.backend_name(),
+                if engine.encrypted() { "AES-256-GCM" } else { "desativada" },
+                chunk_mib
+            );
+            if engine.backend_name() == "telegram" {
+                println!("Próximo passo: infinityfs login --phone +55...");
+            }
+        }
+
+        #[cfg(feature = "telegram")]
+        Cmd::Login { phone, api_hash } => {
+            let meta = open_meta(&repo)?;
+            let tg = connect_telegram(&repo, &meta).await?;
+            if tg.is_authorized().await? {
+                println!("Já existe uma sessão ativa neste repositório.");
+                return Ok(());
+            }
+            let who = tg
+                .login(
+                    &phone,
+                    &api_hash,
+                    || prompt("Código recebido no Telegram: ").unwrap_or_default(),
+                    |hint| {
+                        let msg = format!("Senha da verificação em duas etapas{}: ", hint.map(|h| format!(" (dica: {h})")).unwrap_or_default());
+                        rpassword::prompt_password(msg).unwrap_or_default()
+                    },
+                )
+                .await?;
+            println!("Login feito como {who}. A sessão foi salva em {}", repo.join(SESSION_FILE).display());
+            println!("Atenção: esse arquivo dá acesso total à sua conta do Telegram — proteja-o.");
+        }
+
+        Cmd::Put { sources, dest } => {
+            let mut engine = open_engine(&repo).await?;
+            let dest = normalize_path(&dest)?;
+            for src in sources {
+                let files = collect_files(&src)?;
+                let base = if src.is_dir() { src.clone() } else { src.parent().map(Path::to_path_buf).unwrap_or_default() };
+                let prefix = if src.is_dir() {
+                    join_vpath(&dest, &src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                } else {
+                    dest.clone()
+                };
+                for file in files {
+                    let rel = file.strip_prefix(&base).unwrap_or(&file);
+                    let rel = if src.is_dir() { rel.to_path_buf() } else { PathBuf::from(file.file_name().unwrap_or_default()) };
+                    let vpath = join_vpath(&prefix, &rel.to_string_lossy());
+                    print!("{} -> {} ... ", file.display(), vpath);
+                    std::io::stdout().flush().ok();
+                    let (entry, st) = engine.put_file(&file, &vpath).await.with_context(|| format!("enviando {}", file.display()))?;
+                    println!(
+                        "{} ({} blocos, {} reaproveitados, {} enviados)",
+                        human(entry.size),
+                        st.chunks,
+                        st.deduplicated,
+                        human(st.uploaded_bytes)
+                    );
+                }
+            }
+        }
+
+        Cmd::Get { vpath, local } => {
+            let engine = open_engine(&repo).await?;
+            let vpath = normalize_path(&vpath)?;
+            let local = local.unwrap_or_else(|| PathBuf::from("."));
+            let entries = engine.list(&vpath)?;
+            if entries.is_empty() {
+                bail!("nada encontrado em {vpath}");
+            }
+            let single = entries.len() == 1 && entries[0].path == vpath;
+            for e in entries {
+                let target = if single {
+                    if local.is_dir() { local.join(file_name(&e.path)) } else { local.clone() }
+                } else {
+                    // Preserva a estrutura relativa à pasta pedida, sob uma pasta com o nome dela.
+                    let rel = e.path.strip_prefix(&vpath).unwrap_or(&e.path).trim_start_matches('/');
+                    let root = if vpath == "/" { local.clone() } else { local.join(file_name(&vpath)) };
+                    safe_join(&root, rel)?
+                };
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                print!("{} -> {} ... ", e.path, target.display());
+                std::io::stdout().flush().ok();
+                engine.get_file(&e.path, &target).await.with_context(|| format!("baixando {}", e.path))?;
+                println!("{} ok", human(e.size));
+            }
+        }
+
+        Cmd::Ls { prefix, long } => {
+            let meta = open_meta(&repo)?;
+            let files = meta.list_files(&prefix)?;
+            for f in &files {
+                if long {
+                    println!("{:>10}  {}  {}  {}", human(f.size), &f.sha256[..12], fmt_time(f.modified), f.path);
+                } else {
+                    println!("{:>10}  {}", human(f.size), f.path);
+                }
+            }
+            let total: u64 = files.iter().map(|f| f.size).sum();
+            println!("{} arquivo(s), {}", files.len(), human(total));
+        }
+
+        Cmd::Rm { vpaths } => {
+            let mut meta = open_meta(&repo)?;
+            for v in vpaths {
+                if meta.delete_file(&v)? {
+                    println!("removido: {}", normalize_path(&v)?);
+                } else {
+                    eprintln!("não encontrado: {v}");
+                }
+            }
+            println!("Rode `infinityfs gc` para liberar os blocos no backend.");
+        }
+
+        Cmd::Mv { src, dst } => {
+            let mut meta = open_meta(&repo)?;
+            meta.move_file(&src, &dst)?;
+            println!("{} -> {}", normalize_path(&src)?, normalize_path(&dst)?);
+        }
+
+        Cmd::Info => {
+            let meta = open_meta(&repo)?;
+            let s = meta.stats()?;
+            let backend = meta.get_meta_str("backend")?.unwrap_or_default();
+            println!("Repositório:    {}", repo.display());
+            println!("Backend:        {backend}");
+            match backend.as_str() {
+                "local" => println!("  pasta:        {}", meta.get_meta_str("local.path")?.unwrap_or_default()),
+                "telegram" => println!("  destino:      {}", meta.get_meta_str("telegram.target")?.unwrap_or_default()),
+                _ => {}
+            }
+            println!("Criptografia:   {}", if Engine::is_encrypted(&meta)? { "AES-256-GCM" } else { "desativada" });
+            println!("Compressão:     zstd {}", meta.get_meta_str("compression_level")?.unwrap_or_default());
+            println!("Arquivos:       {} ({})", s.files, human(s.logical_bytes));
+            println!("Blocos únicos:  {} ({})", s.chunks, human(s.unique_bytes));
+            println!("No backend:     {}", human(s.stored_bytes));
+            if s.logical_bytes > 0 {
+                println!("Economia:       {:.1}%", 100.0 * (1.0 - s.stored_bytes as f64 / s.logical_bytes as f64));
+            }
+        }
+
+        Cmd::Verify { prefix } => {
+            let engine = open_engine(&repo).await?;
+            let r = engine.verify(&prefix).await?;
+            println!("{} arquivo(s), {} bloco(s), {} conferidos", r.files_checked, r.chunks_checked, human(r.bytes_checked));
+            for (path, err) in &r.failures {
+                println!("FALHA {path}: {err}");
+            }
+            if !r.ok() {
+                bail!("{} arquivo(s) com problema", r.failures.len());
+            }
+            println!("Tudo íntegro.");
+        }
+
+        Cmd::Gc => {
+            let mut engine = open_engine(&repo).await?;
+            let (n, bytes) = engine.gc().await?;
+            println!("{n} bloco(s) removido(s), {} liberados no backend", human(bytes));
+        }
+    }
+    Ok(())
+}
+
+// ---- abertura do repositório ------------------------------------------------
+
+fn default_repo() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("InfinityFS").join("default")
+}
+
+fn open_meta(repo: &Path) -> Result<MetadataStore> {
+    let db = repo.join(DB_FILE);
+    if !db.exists() {
+        bail!("nenhum repositório em {} — rode `infinityfs init` primeiro", repo.display());
+    }
+    Ok(MetadataStore::open(&db)?)
+}
+
+async fn open_engine(repo: &Path) -> Result<Engine> {
+    let meta = open_meta(repo)?;
+    let backend: Box<dyn StorageBackend> = match meta.get_meta_str("backend")?.as_deref() {
+        Some("local") => {
+            let path = meta.get_meta_str("local.path")?.ok_or_else(|| anyhow!("local.path ausente"))?;
+            Box::new(LocalBackend::new(path)?)
+        }
+        #[cfg(feature = "telegram")]
+        Some("telegram") => {
+            let mut tg = connect_telegram(repo, &meta).await?;
+            if !tg.is_authorized().await? {
+                bail!("sessão do Telegram não autorizada — rode `infinityfs login`");
+            }
+            tg.resolve_target().await?;
+            Box::new(tg)
+        }
+        other => bail!("backend não suportado nesta compilação: {other:?}"),
+    };
+    let passphrase = if Engine::is_encrypted(&meta)? { Some(read_passphrase()?) } else { None };
+    Ok(Engine::open(meta, backend, passphrase.as_deref())?)
+}
+
+#[cfg(feature = "telegram")]
+async fn connect_telegram(repo: &Path, meta: &MetadataStore) -> Result<infinityfs_backends::TelegramBackend> {
+    use infinityfs_backends::{TelegramBackend, TelegramTarget};
+    let api_id: i32 = meta
+        .get_meta_str("telegram.api_id")?
+        .ok_or_else(|| anyhow!("este repositório não usa o backend telegram"))?
+        .parse()?;
+    let target = TelegramTarget::parse(&meta.get_meta_str("telegram.target")?.unwrap_or_default());
+    Ok(TelegramBackend::connect(&repo.join(SESSION_FILE), api_id, target).await?)
+}
+
+// ---- senha -----------------------------------------------------------------
+
+fn read_passphrase() -> Result<String> {
+    if let Ok(p) = std::env::var("INFINITYFS_PASSPHRASE") {
+        return Ok(p);
+    }
+    Ok(rpassword::prompt_password("Senha do repositório: ")?)
+}
+
+fn new_passphrase() -> Result<String> {
+    if let Ok(p) = std::env::var("INFINITYFS_PASSPHRASE") {
+        return Ok(p);
+    }
+    eprintln!("Escolha a senha do repositório. SEM ELA NÃO HÁ COMO RECUPERAR OS ARQUIVOS.");
+    let a = rpassword::prompt_password("Nova senha: ")?;
+    if a.chars().count() < 12 {
+        bail!("use uma senha com pelo menos 12 caracteres");
+    }
+    let b = rpassword::prompt_password("Repita a senha: ")?;
+    if a != b {
+        bail!("as senhas não conferem");
+    }
+    Ok(a)
+}
+
+#[cfg_attr(not(feature = "telegram"), allow(dead_code))]
+fn prompt(msg: &str) -> Result<String> {
+    print!("{msg}");
+    std::io::stdout().flush()?;
+    let mut s = String::new();
+    std::io::stdin().read_line(&mut s)?;
+    Ok(s.trim().to_owned())
+}
+
+// ---- utilidades --------------------------------------------------------------
+
+fn collect_files(src: &Path) -> Result<Vec<PathBuf>> {
+    let meta = std::fs::metadata(src).with_context(|| format!("não foi possível ler {}", src.display()))?;
+    if meta.is_file() {
+        return Ok(vec![src.to_path_buf()]);
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![src.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                out.push(entry.path());
+            } // links simbólicos são ignorados de propósito
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn join_vpath(base: &str, rel: &str) -> String {
+    let rel = rel.replace('\\', "/");
+    format!("{}/{}", base.trim_end_matches('/'), rel.trim_start_matches('/'))
+}
+
+fn file_name(vpath: &str) -> &str {
+    vpath.rsplit('/').next().unwrap_or(vpath)
+}
+
+/// Junta um caminho relativo vindo do índice a uma pasta local, recusando
+/// qualquer coisa que escape dela.
+fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
+    let mut p = root.to_path_buf();
+    for part in rel.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => bail!("caminho inválido no índice: {rel}"),
+            part if part.contains(':') || part.contains('\\') => bail!("caminho inválido no índice: {rel}"),
+            part => p.push(part),
+        }
+    }
+    Ok(p)
+}
+
+fn human(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    let mut v = bytes as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", UNITS[i]) }
+}
+
+fn fmt_time(secs: i64) -> String {
+    // AAAA-MM-DD HH:MM (UTC), sem depender de crates de data.
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (h, m) = (rem / 3600, (rem % 3600) / 60);
+    // Algoritmo de Howard Hinnant (civil_from_days).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if mo <= 2 { 1 } else { 0 };
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_sizes() {
+        assert_eq!(human(10), "10 B");
+        assert_eq!(human(1536), "1.5 KiB");
+        assert_eq!(human(1u64 << 50), "1.0 PiB");
+    }
+
+    #[test]
+    fn time_format() {
+        assert_eq!(fmt_time(0), "1970-01-01 00:00");
+        assert_eq!(fmt_time(1_796_342_400), "2026-12-04 00:00");
+    }
+
+    #[test]
+    fn safe_join_blocks_escape() {
+        let root = Path::new("out");
+        assert!(safe_join(root, "a/../../x").is_err());
+        assert!(safe_join(root, "C:/x").is_err());
+        assert_eq!(safe_join(root, "a/b.txt").unwrap(), root.join("a").join("b.txt"));
+    }
+
+    #[test]
+    fn vpath_join() {
+        assert_eq!(join_vpath("/", "a/b"), "/a/b");
+        assert_eq!(join_vpath("/docs", "x.txt"), "/docs/x.txt");
+    }
+}

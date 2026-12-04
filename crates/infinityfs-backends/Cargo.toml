@@ -1,0 +1,22 @@
+[package]
+name = "infinityfs-backends"
+description = "Backends de armazenamento do InfinityFS (local, Telegram)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["telegram"]
+telegram = ["dep:grammers-client", "dep:grammers-session"]
+
+[dependencies]
+infinityfs-core.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+grammers-client = { version = "0.12", optional = true }
+grammers-session = { version = "0.12", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

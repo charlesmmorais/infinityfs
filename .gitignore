@@ -1,0 +1,5 @@
+/target
+*.ifs-partial
+# repositórios locais e sessões nunca devem ir para o git
+*.session
+index.db*

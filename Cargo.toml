@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/infinityfs-core",
+    "crates/infinityfs-backends",
+    "crates/infinityfs-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/charlesmmorais/infinityfs"
+rust-version = "1.80"
+
+[workspace.dependencies]
+infinityfs-core = { path = "crates/infinityfs-core" }
+infinityfs-backends = { path = "crates/infinityfs-backends", default-features = false }
+
+anyhow = "1"
+thiserror = "2"
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes-gcm = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+scrypt = { version = "0.11", default-features = false }
+rand = "0.8"
+hex = "0.4"
+zstd = "0.13"
+clap = { version = "4", features = ["derive", "env"] }
+rpassword = "7"
+tempfile = "3"
+
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true
