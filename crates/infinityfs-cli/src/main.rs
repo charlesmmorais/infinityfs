@@ -5,17 +5,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use infinityfs_backends::LocalBackend;
+use infinityfs_app::{default_repo, human, BackendConfig, TelegramNotAuthorized, CACHE_DIR, DB_FILE, MACHINE_KEYS};
+#[cfg(feature = "telegram")]
+use infinityfs_app::{connect_telegram, SESSION_FILE};
 use infinityfs_core::engine::DEFAULT_CHUNK_SIZE;
 use infinityfs_core::{
     normalize_path, restore_index, BackupOutcome, Engine, EngineOptions, Error as CoreError, MetadataStore, RepoLock,
     StorageBackend,
 };
-
-const DB_FILE: &str = "index.db";
-const SESSION_FILE: &str = "telegram.session";
-/// Pasta do cache de blocos em disco, dentro do repositório.
-const CACHE_DIR: &str = "cache";
 
 #[derive(Parser)]
 #[command(name = "infinityfs", version, about = "Sistema de arquivos virtual, criptografado e independente de provedor")]
@@ -192,14 +189,10 @@ async fn run(cli: Cli) -> Result<()> {
     let backup = !cli.no_backup;
     match cli.cmd {
         Cmd::Init { backend, path, api_id, target, chunk_mib, compression, no_encryption } => {
-            std::fs::create_dir_all(&repo)?;
-            let meta = MetadataStore::open(&repo.join(DB_FILE))?;
-            if meta.get_meta_str("format_version")?.is_some() {
+            if infinityfs_app::summarize(&repo).is_ok_and(|s| s.initialized) {
                 bail!("já existe um repositório em {}", repo.display());
             }
-            write_backend_config(&meta, backend, path, api_id, &target)?;
-            let backend = backend_from_meta(&repo, &meta, false).await?;
-
+            let cfg = backend_config(backend, path, api_id, &target)?;
             let passphrase = if no_encryption {
                 eprintln!("aviso: repositório SEM criptografia — o provedor poderá ler seus arquivos.");
                 None
@@ -210,7 +203,7 @@ async fn run(cli: Cli) -> Result<()> {
                 chunk_size: chunk_mib as usize * 1024 * 1024,
                 compression_level: (compression > 0).then_some(compression),
             };
-            let engine = Engine::init(meta, backend, passphrase.as_deref(), opts)?;
+            let engine = infinityfs_app::create_repo(&repo, &cfg, passphrase.as_deref(), opts).await?;
             println!(
                 "Repositório criado em {} (backend: {}, criptografia: {}, blocos de {} MiB)",
                 repo.display(),
@@ -421,7 +414,8 @@ async fn run(cli: Cli) -> Result<()> {
 
         #[cfg(all(windows, feature = "mount"))]
         Cmd::Mount { mount_point, label, cache } => {
-            let target = MountTarget { mount_point: mount_point.unwrap_or_else(|| "T:".into()), label };
+            let mut target = infinityfs_app::mount::MountTarget::new(mount_point.unwrap_or_else(|| "T:".into()));
+            target.label = label;
             mount(&repo, target, cache, backup).await?;
         }
 
@@ -430,7 +424,9 @@ async fn run(cli: Cli) -> Result<()> {
             let Some(mount_point) = mount_point else {
                 bail!("informe a pasta onde montar, ex.: infinityfs mount ~/InfinityFS");
             };
-            mount(&repo, MountTarget { mount_point, allow_other }, cache, backup).await?;
+            let mut target = infinityfs_app::mount::MountTarget::new(mount_point);
+            target.allow_other = allow_other;
+            mount(&repo, target, cache, backup).await?;
         }
 
         Cmd::Cache { clear } => {
@@ -453,86 +449,41 @@ async fn run(cli: Cli) -> Result<()> {
 
 // ---- unidade virtual ---------------------------------------------------------
 
-#[cfg(all(windows, feature = "mount"))]
-struct MountTarget {
-    mount_point: String,
-    label: String,
-}
-
-#[cfg(all(target_os = "linux", feature = "mount"))]
-struct MountTarget {
-    mount_point: String,
-    allow_other: bool,
-}
-
-#[cfg(all(windows, feature = "mount"))]
-fn mount_os(vfs: std::sync::Arc<infinityfs_vfs::Vfs>, t: MountTarget) -> Result<infinityfs_vfs::winfsp_fs::Mounted> {
-    use infinityfs_vfs::winfsp_fs::{self, MountOptions};
-    winfsp_fs::mount(vfs, &MountOptions { mount_point: t.mount_point, label: t.label }).map_err(|e| anyhow!(e))
-}
-
-#[cfg(all(target_os = "linux", feature = "mount"))]
-fn mount_os(vfs: std::sync::Arc<infinityfs_vfs::Vfs>, t: MountTarget) -> Result<infinityfs_vfs::fuse_fs::Mounted> {
-    use infinityfs_vfs::fuse_fs::{self, MountOptions};
-    let mount_point = expand_home(&t.mount_point);
-    fuse_fs::mount(vfs, &MountOptions { mount_point, allow_other: t.allow_other }).map_err(|e| anyhow!(e))
-}
-
-#[cfg(all(target_os = "linux", feature = "mount"))]
-fn expand_home(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => PathBuf::from(p),
-    }
-}
-
 #[cfg(all(any(windows, target_os = "linux"), feature = "mount"))]
-async fn mount(repo: &Path, target: MountTarget, cache: CacheArgs, backup: bool) -> Result<()> {
+async fn mount(repo: &Path, target: infinityfs_app::mount::MountTarget, cache: CacheArgs, backup: bool) -> Result<()> {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use infinityfs_core::DiskCache;
-    use infinityfs_vfs::{staging_dir, Vfs, DEFAULT_CAPACITY};
-
+    let cache = infinityfs_app::CacheSettings {
+        memory_mib: cache.cache_mib,
+        disk_mib: cache.disk_cache_mib,
+        readahead: cache.readahead,
+    };
     let _lock = RepoLock::acquire(repo)?;
-    let mut engine = open_engine(repo)
-        .await?
-        .with_cache_bytes(cache.cache_mib * 1024 * 1024)
-        .with_prefetch_parallel(cache.readahead.max(1));
-    if cache.disk_cache_mib > 0 {
-        engine = engine.with_disk_cache(DiskCache::open(repo.join(CACHE_DIR), cache.disk_cache_mib * 1024 * 1024)?);
-    }
-    let engine = Arc::new(engine);
+    let engine = Arc::new(infinityfs_app::apply_cache(open_engine(repo).await?, repo, &cache)?);
     let backend = engine.backend_name().to_owned();
-    let vfs = Vfs::new(engine, tokio::runtime::Handle::current(), staging_dir(repo), DEFAULT_CAPACITY)?;
-    vfs.set_readahead(cache.readahead);
+    let vfs = infinityfs_app::start_vfs(engine, repo, &cache, tokio::runtime::Handle::current())?;
     let resumed = vfs.pending_uploads();
     if resumed > 0 {
         println!("Retomando {resumed} envio(s) pendente(s) da última sessão.");
     }
 
     // O WinFsp/FUSE criam as próprias threads; a montagem em si é síncrona.
-    let mount_point = target.mount_point.clone();
-    let mounted = tokio::task::block_in_place(|| mount_os(Arc::clone(&vfs), target))?;
+    let mounted = tokio::task::block_in_place(|| infinityfs_app::mount::mount(Arc::clone(&vfs), &target))?;
+    let mount_point = mounted.mount_point().to_owned();
     println!("InfinityFS montado em {mount_point} (backend: {backend}). Pressione Ctrl+C para desmontar.");
-    if cache.disk_cache_mib > 0 {
-        println!("Cache em disco: até {} em {}.", human(cache.disk_cache_mib * 1024 * 1024), repo.join(CACHE_DIR).display());
+    if cache.disk_mib > 0 {
+        println!("Cache em disco: até {} em {}.", human(cache.disk_mib * 1024 * 1024), repo.join(CACHE_DIR).display());
     }
     println!("Arquivos gravados aparecem na hora e são enviados em segundo plano ao serem fechados.");
 
-    // Mostra a fila de envio enquanto a unidade está montada e, com a fila
-    // vazia, faz backup do índice a cada 5 minutos (só envia se algo mudou).
+    // Backup periódico do índice (só envia se algo mudou) e fila de envio.
+    let periodic = backup.then(|| infinityfs_app::spawn_periodic_backup(Arc::clone(&vfs)));
     let progress = {
         let vfs = Arc::clone(&vfs);
         tokio::spawn(async move {
             let mut last = usize::MAX;
-            let mut since_backup = Duration::ZERO;
             loop {
-                if backup && since_backup >= Duration::from_secs(300) && vfs.pending_uploads() == 0 {
-                    since_backup = Duration::ZERO;
-                    auto_backup(vfs.engine(), true).await;
-                }
-                since_backup += Duration::from_secs(2);
                 let n = vfs.pending_uploads();
                 if n != last {
                     if n == 0 && last != usize::MAX {
@@ -549,6 +500,9 @@ async fn mount(repo: &Path, target: MountTarget, cache: CacheArgs, backup: bool)
 
     shutdown_signal().await?;
     progress.abort();
+    if let Some(p) = periodic {
+        p.abort();
+    }
     println!("Desmontando {mount_point}…");
     tokio::task::block_in_place(|| mounted.unmount());
 
@@ -617,76 +571,42 @@ fn cmd(repo: &Path) -> String {
     }
 }
 
-fn default_repo() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("InfinityFS").join("default")
-}
-
 fn open_meta(repo: &Path) -> Result<MetadataStore> {
-    let db = repo.join(DB_FILE);
-    if !db.exists() {
-        bail!("nenhum repositório em {} — rode `infinityfs init` primeiro", repo.display());
+    if !repo.join(DB_FILE).exists() {
+        bail!("nenhum repositório em {} — rode `{} init` primeiro", repo.display(), cmd(repo));
     }
-    Ok(MetadataStore::open(&db)?)
+    infinityfs_app::open_meta(repo)
 }
 
 async fn open_engine(repo: &Path) -> Result<Engine> {
-    let meta = open_meta(repo)?;
-    let backend = backend_from_meta(repo, &meta, true).await?;
-    let passphrase = if Engine::is_encrypted(&meta)? { Some(read_passphrase()?) } else { None };
-    Ok(Engine::open(meta, backend, passphrase.as_deref())?)
+    open_meta(repo)?;
+    infinityfs_app::open_engine(repo, read_passphrase).await.map_err(|e| login_hint(repo, e))
 }
 
-/// Grava no índice a configuração do backend escolhido (específica desta máquina).
-fn write_backend_config(meta: &MetadataStore, kind: BackendKind, path: Option<PathBuf>, api_id: Option<i32>, target: &str) -> Result<()> {
-    let _ = (&api_id, target); // usados só com o backend telegram
-    match kind {
-        BackendKind::Local => {
-            let path = path.ok_or_else(|| anyhow!("--path é obrigatório para o backend local"))?;
-            let path = std::path::absolute(&path)?;
-            meta.set_meta("backend", "local")?;
-            meta.set_meta("local.path", path.to_string_lossy().as_bytes())?;
-        }
-        #[cfg(feature = "telegram")]
-        BackendKind::Telegram => {
-            let api_id = api_id.ok_or_else(|| anyhow!("--api-id (ou TG_API_ID) é obrigatório"))?;
-            meta.set_meta("backend", "telegram")?;
-            meta.set_meta("telegram.api_id", api_id.to_string())?;
-            meta.set_meta("telegram.target", infinityfs_backends::TelegramTarget::parse(target).as_config())?;
-        }
+/// Acrescenta a dica de login quando a sessão do Telegram não está autorizada.
+fn login_hint(repo: &Path, e: anyhow::Error) -> anyhow::Error {
+    if e.is::<TelegramNotAuthorized>() {
+        anyhow!("{e} — rode `{} login --phone +55...`", cmd(repo))
+    } else {
+        e
     }
-    Ok(())
 }
 
-/// Chaves de configuração que pertencem à máquina, não ao repositório.
-const MACHINE_KEYS: [&str; 4] = ["backend", "local.path", "telegram.api_id", "telegram.target"];
-
-/// Constrói o backend descrito no índice. Com `connect`, o Telegram precisa
-/// estar logado e o chat de destino é resolvido.
-async fn backend_from_meta(repo: &Path, meta: &MetadataStore, connect: bool) -> Result<Box<dyn StorageBackend>> {
-    let _ = (repo, connect);
-    Ok(match meta.get_meta_str("backend")?.as_deref() {
-        Some("local") => {
-            let path = meta.get_meta_str("local.path")?.ok_or_else(|| anyhow!("local.path ausente"))?;
-            Box::new(LocalBackend::new(path)?)
-        }
+/// Configuração do backend a partir das opções da linha de comando.
+fn backend_config(kind: BackendKind, path: Option<PathBuf>, api_id: Option<i32>, target: &str) -> Result<BackendConfig> {
+    let _ = (&api_id, target); // usados só com o backend telegram
+    Ok(match kind {
+        BackendKind::Local => BackendConfig::Local { path: path.ok_or_else(|| anyhow!("--path é obrigatório para o backend local"))? },
         #[cfg(feature = "telegram")]
-        Some("telegram") => {
-            let mut tg = connect_telegram(repo, meta).await?;
-            if connect {
-                if !tg.is_authorized().await? {
-                    bail!("sessão do Telegram não autorizada — rode `{} login --phone +55...`", cmd(repo));
-                }
-                tg.resolve_target().await?;
-            }
-            Box::new(tg)
-        }
-        other => bail!("backend não suportado nesta compilação: {other:?}"),
+        BackendKind::Telegram => BackendConfig::Telegram {
+            api_id: api_id.ok_or_else(|| anyhow!("--api-id (ou TG_API_ID) é obrigatório"))?,
+            target: target.to_owned(),
+        },
     })
+}
+
+async fn backend_from_meta(repo: &Path, meta: &MetadataStore, connect: bool) -> Result<Box<dyn StorageBackend>> {
+    infinityfs_app::backend_from_meta(repo, meta, connect).await.map_err(|e| login_hint(repo, e))
 }
 
 /// Backup automático do índice após alterações. Falhas viram aviso: os dados
@@ -734,7 +654,7 @@ async fn restore(
     // Índice provisório só com a configuração do backend (permite `login` antes do restore).
     let cfg = MetadataStore::open(&db)?;
     if let Some(kind) = kind {
-        write_backend_config(&cfg, kind, path, api_id, target)?;
+        infinityfs_app::write_backend_config(&cfg, &backend_config(kind, path, api_id, target)?)?;
     }
     if cfg.get_meta_str("backend")?.is_none() {
         bail!("informe o backend: --backend local --path <pasta> ou --backend telegram --api-id <id>");
@@ -783,17 +703,6 @@ Depois do login, rode `{} restore` de novo (a configuração do backend já foi 
     );
     println!("Alterações feitas depois desse backup não estão no índice. Confira com `infinityfs verify`.");
     Ok(())
-}
-
-#[cfg(feature = "telegram")]
-async fn connect_telegram(repo: &Path, meta: &MetadataStore) -> Result<infinityfs_backends::TelegramBackend> {
-    use infinityfs_backends::{TelegramBackend, TelegramTarget};
-    let api_id: i32 = meta
-        .get_meta_str("telegram.api_id")?
-        .ok_or_else(|| anyhow!("este repositório não usa o backend telegram"))?
-        .parse()?;
-    let target = TelegramTarget::parse(&meta.get_meta_str("telegram.target")?.unwrap_or_default());
-    Ok(TelegramBackend::connect(&repo.join(SESSION_FILE), api_id, target).await?)
 }
 
 // ---- senha -----------------------------------------------------------------
@@ -878,17 +787,6 @@ fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut v = bytes as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", UNITS[i]) }
-}
-
 fn fmt_time(secs: i64) -> String {
     // AAAA-MM-DD HH:MM (UTC), sem depender de crates de data.
     let days = secs.div_euclid(86_400);
@@ -910,13 +808,6 @@ fn fmt_time(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn human_sizes() {
-        assert_eq!(human(10), "10 B");
-        assert_eq!(human(1536), "1.5 KiB");
-        assert_eq!(human(1u64 << 50), "1.0 PiB");
-    }
 
     #[test]
     fn time_format() {

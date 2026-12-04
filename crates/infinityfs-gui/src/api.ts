@@ -1,0 +1,184 @@
+// Ponte com o backend em Rust (comandos do Tauri) e utilidades de formatação.
+
+import { invoke } from "@tauri-apps/api/core";
+
+export interface RepoInfo {
+  path: string;
+  name: string;
+  initialized: boolean;
+  backend: string | null;
+  location: string | null;
+  encrypted: boolean;
+  files: number;
+  logicalBytes: number;
+  storedBytes: number;
+  lastBackup: number | null;
+  telegramLoggedIn: boolean | null;
+  error: string | null;
+}
+
+export interface OpenRepo {
+  path: string;
+  name: string;
+  backend: string;
+  encrypted: boolean;
+  mountPoint: string | null;
+  closing: boolean;
+  files: number;
+  logicalBytes: number;
+  storedBytes: number;
+  uniqueChunks: number;
+  lastBackup: number | null;
+  diskCacheBytes: number;
+  diskCacheBlocks: number;
+  diskCacheLimit: number;
+}
+
+export interface Transfer {
+  id: number;
+  kind: "upload" | "download";
+  label: string;
+  total: number;
+  done: number;
+  started: number;
+}
+
+export interface LogEntry {
+  seq: number;
+  time: number;
+  level: "info" | "warning" | "error";
+  message: string;
+}
+
+export interface Counters {
+  bytesUp: number;
+  bytesDown: number;
+  chunksUp: number;
+  chunksDedup: number;
+  chunksDown: number;
+  hitsMemory: number;
+  hitsDisk: number;
+}
+
+export interface Status {
+  repo: OpenRepo | null;
+  transfers: Transfer[];
+  queue: { path: string; size: number }[];
+  counters: Counters;
+  log: LogEntry[];
+}
+
+export interface Entry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modified: number;
+  uploading: boolean;
+}
+
+export interface NewRepo {
+  name: string;
+  backend: "local" | "telegram";
+  blocksPath?: string;
+  apiId?: number;
+  target?: string;
+  passphrase: string | null;
+}
+
+export interface VerifyResult {
+  files: number;
+  chunks: number;
+  bytes: number;
+  failures: [string, string][];
+}
+
+export interface MountPoints {
+  supported: boolean;
+  free: string[];
+  default: string;
+}
+
+/** Erro devolvido pelos comandos. */
+export interface CmdError {
+  code: "telegramLogin" | "wrongPassphrase" | "passphraseRequired" | "notOpen" | "busy" | "error";
+  message: string;
+}
+
+export function errorMessage(e: unknown): string {
+  if (e && typeof e === "object" && "message" in e) return String((e as CmdError).message);
+  return String(e);
+}
+
+export function errorCode(e: unknown): CmdError["code"] | undefined {
+  if (e && typeof e === "object" && "code" in e) return (e as CmdError).code;
+  return undefined;
+}
+
+export const api = {
+  listRepos: (extra: string[]) => invoke<RepoInfo[]>("list_repos", { extra }),
+  createRepo: (req: NewRepo) => invoke<RepoInfo>("create_repo", { req }),
+  openRepo: (path: string, passphrase: string | null) => invoke<void>("open_repo", { path, passphrase }),
+  closeRepo: (force: boolean) => invoke<void>("close_repo", { force }),
+  exitApp: () => invoke<void>("exit_app"),
+  loginStart: (repo: string, phone: string, apiHash: string) =>
+    invoke<void>("telegram_login_start", { repo, phone, apiHash }),
+  loginAnswer: (value: string) => invoke<void>("telegram_login_answer", { value }),
+  loginCancel: () => invoke<void>("telegram_login_cancel"),
+  status: (logAfter: number) => invoke<Status>("status", { logAfter }),
+  listDir: (path: string) => invoke<Entry[]>("list_dir", { path }),
+  mkdir: (path: string) => invoke<void>("mkdir", { path }),
+  rename: (src: string, dst: string) => invoke<void>("rename", { src, dst }),
+  remove: (paths: string[]) => invoke<void>("delete", { paths }),
+  upload: (sources: string[], dest: string) => invoke<void>("upload", { sources, dest }),
+  download: (paths: string[], dest: string) => invoke<void>("download", { paths, dest }),
+  mountPoints: () => invoke<MountPoints>("mount_points"),
+  mount: (mountPoint: string) => invoke<string>("mount", { mountPoint }),
+  unmount: () => invoke<void>("unmount"),
+  backupNow: () => invoke<void>("backup_now"),
+  verify: () => invoke<VerifyResult>("verify"),
+  gc: () => invoke<[number, number]>("gc"),
+  clearCache: () => invoke<void>("clear_cache"),
+};
+
+// ---- formatação ----------------------------------------------------------------
+
+const UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+
+export function human(bytes: number): string {
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < UNITS.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return i === 0 ? `${bytes} B` : `${v.toFixed(1)} ${UNITS[i]}`;
+}
+
+export function rate(bytesPerSec: number): string {
+  return `${human(Math.round(bytesPerSec))}/s`;
+}
+
+export function fmtTime(secs: number | null | undefined): string {
+  if (!secs) return "—";
+  return new Date(secs * 1000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+}
+
+export function fmtClock(secs: number): string {
+  return new Date(secs * 1000).toLocaleTimeString("pt-BR");
+}
+
+export function joinPath(dir: string, name: string): string {
+  return `${dir.replace(/\/+$/, "")}/${name}`;
+}
+
+export function parentPath(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i <= 0 ? "/" : path.slice(0, i);
+}
+
+export function backendLabel(b: string | null | undefined): string {
+  if (b === "local") return "Pasta local";
+  if (b === "telegram") return "Telegram";
+  return b ?? "desconhecido";
+}

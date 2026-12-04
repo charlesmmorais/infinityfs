@@ -6,6 +6,7 @@
 //! [`StorageBackend`]. O índice (quais blocos compõem cada arquivo, e as
 //! pastas) fica num banco SQLite local.
 
+pub mod activity;
 pub mod backend;
 pub mod backup;
 pub mod cache;
@@ -17,6 +18,7 @@ pub mod keys;
 pub mod lock;
 pub mod metadata;
 
+pub use activity::{Activity, ActivitySnapshot, Counters, LogEntry, LogLevel, Transfer, TransferKind};
 pub use backend::{BackendRef, StorageBackend};
 pub use backup::{restore_index, BackupOutcome, BackupStatus, RestoreOutcome, Snapshot};
 pub use codec::ChunkCodec;

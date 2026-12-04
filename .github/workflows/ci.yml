@@ -24,9 +24,9 @@ jobs:
           sudo modprobe fuse || true
           ls -l /dev/fuse
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --exclude infinityfs-gui --all-targets -- -D warnings
       - name: Testes
-        run: cargo test --workspace
+        run: cargo test --workspace --exclude infinityfs-gui
       - name: Compilar a CLI
         run: cargo build -p infinityfs-cli
       - name: Montagem FUSE de verdade
@@ -40,4 +40,39 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Testes
-        run: cargo test --workspace
+        run: cargo test --workspace --exclude infinityfs-gui
+
+  gui:
+    name: Interface gráfica (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: crates/infinityfs-gui
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: crates/infinityfs-gui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Dependências do Tauri (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
+      - name: Frontend (TypeScript + Vite)
+        run: |
+          npm ci
+          npm run build
+      - name: Clippy
+        run: cargo clippy -p infinityfs-gui --all-targets -- -D warnings
+      - name: Testes
+        run: cargo test -p infinityfs-gui

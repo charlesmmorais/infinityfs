@@ -4,11 +4,22 @@ members = [
     "crates/infinityfs-core",
     "crates/infinityfs-backends",
     "crates/infinityfs-vfs",
+    "crates/infinityfs-app",
+    "crates/infinityfs-cli",
+    "crates/infinityfs-gui/src-tauri",
+]
+# A interface gráfica precisa do frontend compilado (npm) e, no Linux, da
+# WebKitGTK: fica fora de `cargo build`/`cargo test` sem `-p`/`--workspace`.
+default-members = [
+    "crates/infinityfs-core",
+    "crates/infinityfs-backends",
+    "crates/infinityfs-vfs",
+    "crates/infinityfs-app",
     "crates/infinityfs-cli",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/charlesmmorais/infinityfs"
@@ -18,6 +29,7 @@ rust-version = "1.89"
 infinityfs-core = { path = "crates/infinityfs-core" }
 infinityfs-vfs = { path = "crates/infinityfs-vfs", default-features = false }
 infinityfs-backends = { path = "crates/infinityfs-backends", default-features = false }
+infinityfs-app = { path = "crates/infinityfs-app", default-features = false }
 
 anyhow = "1"
 thiserror = "2"

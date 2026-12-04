@@ -3,7 +3,8 @@
 Sistema de arquivos virtual, **criptografado** e **independente de provedor**, escrito em Rust.
 O Telegram é um dos backends de armazenamento — não o único.
 
-> **Status: v0.4.** Linha de comando completa (envio, download, deduplicação,
+> **Status: v0.5.** **Interface gráfica** (Tauri + React) com navegador de arquivos e
+> **monitor de transferências**, linha de comando completa (envio, download, deduplicação,
 > criptografia, verificação, coleta de lixo), montagem como unidade do Windows via
 > [WinFsp](https://winfsp.dev) ou como pasta no **Linux via FUSE**, **backup cifrado do
 > índice no backend** (com o backend e a senha você reconstrói tudo) e **cache em disco +
@@ -80,7 +81,9 @@ O backend nunca vê nomes de arquivos: o snapshot é cifrado como qualquer outro
 | `infinityfs-core` | Motor: codec (zstd + AES-GCM), chaves (scrypt), índice SQLite com pastas, deduplicação, cache, verificação, GC, lock do repositório |
 | `infinityfs-backends` | `LocalBackend` (pasta/HD externo/NAS) e `TelegramBackend` (MTProto via [grammers]) |
 | `infinityfs-vfs` | Sistema de arquivos virtual: camada portátil (`Vfs`, testável sem WinFsp/FUSE) + adaptadores WinFsp (Windows) e FUSE (Linux) |
+| `infinityfs-app` | Lógica de aplicação compartilhada pela CLI e pela interface: criar/abrir repositórios, backend, cache, montagem, backup periódico |
 | `infinityfs-cli` | Binário `infinityfs` |
+| `infinityfs-gui` | Interface gráfica (binário `infinityfs-gui`): backend Tauri em `src-tauri/`, frontend React + TypeScript em `src/` |
 
 ## Compilando
 
@@ -89,7 +92,7 @@ gerar as ligações com o WinFsp. O Build Tools já traz a libclang; basta apont
 
 ```powershell
 $env:LIBCLANG_PATH = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
-cargo build --release
+cargo build --release      # CLI e bibliotecas (a interface gráfica é compilada à parte, abaixo)
 ```
 
 O binário fica em `target\release\infinityfs.exe`. Ele abre normalmente sem o WinFsp instalado
@@ -106,7 +109,44 @@ cargo build --release      # binário em target/release/infinityfs
 Para compilar sem a unidade virtual (dispensa a libclang) ou sem o Telegram, escolha as *features*:
 `cargo build --release -p infinityfs-cli --no-default-features --features telegram`.
 
+### Interface gráfica
+
+Requer também o [Node.js](https://nodejs.org) 20+ e, no Linux, as bibliotecas do WebView
+(`sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`). No Windows o
+WebView2 já vem com o sistema.
+
+```powershell
+cd crates\infinityfs-gui
+npm install
+npm run tauri build        # instalador em target\release\bundle\ (NSIS no Windows; .deb/AppImage no Linux)
+npm run tauri dev          # desenvolvimento, com recarga automática do frontend
+```
+
 ## Uso
+
+### Interface gráfica
+
+Abra o **InfinityFS** (`infinityfs-gui`). A tela inicial lista os repositórios da pasta padrão
+(`%APPDATA%\InfinityFS\…` ou `~/.local/share/InfinityFS/…`) e os que você adicionar com
+**Adicionar existente**. Por ela você:
+
+- **cria repositórios** (pasta local/HD externo ou Telegram, com ou sem criptografia) e faz o
+  **login no Telegram** (telefone, código e senha de duas etapas) sem usar o terminal;
+- **abre** um repositório com a senha e navega pelos arquivos: enviar arquivos e pastas (botões ou
+  **arrastando do Explorer**), baixar, criar pasta, renomear e apagar;
+- **monta** o repositório como unidade (escolhendo a letra) ou como pasta, com um clique;
+- acompanha o **monitor de transferências**: velocidade de envio/recebimento em tempo real
+  (gráfico dos últimos 90 s), envios e downloads em andamento com progresso e tempo restante, fila
+  de envio, deduplicação, acertos de cache e o registro de eventos;
+- em **Manutenção**: verifica a integridade, libera espaço (GC), esvazia o cache em disco e envia
+  o backup do índice.
+
+Ao fechar a janela com um repositório aberto, a interface desmonta a unidade, espera os envios
+pendentes (ou sai sem esperar — eles são retomados na próxima abertura) e envia o backup do
+índice. Um repositório só pode estar aberto em um programa por vez (interface, `mount` ou um
+comando que altere o índice).
+
+### Linha de comando
 
 ### Backend local (para testar ou fazer backup em HD externo)
 
@@ -242,17 +282,18 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 | v0.2 | Unidade virtual no Windows (WinFsp), pastas, leitura parcial com cache em memória, envio em segundo plano | ✅ |
 | v0.3 | Backup cifrado do índice no backend (automático, 3 snapshots) e reconstrução a partir dele | ✅ |
 | v0.4 | Cache em disco (cifrado), pré-busca para streaming, FUSE no Linux | ✅ |
-| v0.5 | Interface gráfica (Tauri + React) e monitor de transferências | |
+| v0.5 | Interface gráfica (Tauri + React) e monitor de transferências | ✅ |
 | v1.0 | Múltiplos backends (S3, WebDAV), sincronização e versionamento | |
 
 ## Testes
 
 ```powershell
-cargo test --workspace
+cargo test                                   # CLI e bibliotecas
+cd crates\infinityfs-gui; npm run build; cargo test -p infinityfs-gui   # interface
 ```
 
 A lógica da unidade virtual (`infinityfs-vfs/tests`) é testada sem WinFsp nem FUSE. A CI (GitHub
-Actions) roda os testes no Windows e no Linux e faz uma **montagem FUSE de verdade** no Linux
+Actions) roda os testes no Windows e no Linux, compila a interface gráfica nos dois sistemas e faz uma **montagem FUSE de verdade** no Linux
 (`scripts/fuse-smoke.sh`): copia, edita, renomeia e apaga arquivos pela pasta montada, remonta e
 confere o conteúdo — inclusive lendo só do cache em disco, com o backend fora do ar.
 

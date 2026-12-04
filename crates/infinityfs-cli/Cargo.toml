@@ -14,13 +14,13 @@ path = "src/main.rs"
 
 [features]
 default = ["telegram", "mount"]
-telegram = ["infinityfs-backends/telegram"]
-mount = ["dep:infinityfs-vfs", "infinityfs-vfs/winfsp", "infinityfs-vfs/fuse"]
+telegram = ["infinityfs-app/telegram", "infinityfs-backends/telegram"]
+mount = ["infinityfs-app/mount"]
 
 [dependencies]
 infinityfs-core.workspace = true
 infinityfs-backends.workspace = true
-infinityfs-vfs = { workspace = true, optional = true, default-features = false }
+infinityfs-app.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 rpassword.workspace = true

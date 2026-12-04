@@ -211,6 +211,21 @@ impl Vfs {
         *self.in_flight.0.lock().unwrap()
     }
 
+    /// Arquivos aguardando ou em envio: (caminho, tamanho).
+    pub fn upload_queue(&self) -> Vec<(String, u64)> {
+        let files: Vec<Arc<OpenFile>> = self.table().values().cloned().collect();
+        let mut out: Vec<(String, u64)> = files
+            .iter()
+            .filter(|f| !f.deleted.load(Ordering::Acquire))
+            .filter_map(|f| match &*f.state.lock().unwrap() {
+                FileState::Uploading { size, .. } => Some((f.path(), *size)),
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
     /// Bloqueia até que todos os envios terminem (ou o tempo acabe).
     /// Devolve `true` se a fila esvaziou.
     pub fn wait_idle(&self, timeout: Duration) -> bool {
@@ -664,11 +679,24 @@ async fn uploader(vfs: std::sync::Weak<Vfs>, mut rx: mpsc::UnboundedReceiver<Job
                 let _ = std::fs::remove_file(&job.snapshot);
                 Ok(())
             } else {
+                let path = job.file.path();
                 match tokio::fs::File::open(&job.snapshot).await {
-                    Ok(file) => match vfs.engine.upload(file).await {
-                        Ok(up) => vfs.finish_upload(&job, &up),
-                        Err(e) => Err(e),
-                    },
+                    Ok(file) => {
+                        let size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+                        match vfs.engine.upload_tracked(file, &path, size).await {
+                            Ok(up) => {
+                                let r = vfs.finish_upload(&job, &up);
+                                if r.is_ok() {
+                                    vfs.engine.activity().info(format!(
+                                        "Enviado {path} ({} bloco(s), {} reaproveitado(s))",
+                                        up.stats.chunks, up.stats.deduplicated
+                                    ));
+                                }
+                                r
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
                     Err(e) => Err(Error::Io(e)),
                 }
             };
@@ -682,7 +710,9 @@ async fn uploader(vfs: std::sync::Weak<Vfs>, mut rx: mpsc::UnboundedReceiver<Job
                 Err(e) => {
                     attempt += 1;
                     let wait = Duration::from_secs((2u64.pow(attempt.min(6))).min(60));
-                    eprintln!("[infinityfs] falha ao enviar {} (tentativa {attempt}): {e}; nova tentativa em {wait:?}", job.file.path());
+                    let msg = format!("falha ao enviar {} (tentativa {attempt}): {e}; nova tentativa em {wait:?}", job.file.path());
+                    eprintln!("[infinityfs] {msg}");
+                    vfs.engine.activity().warn(msg);
                     drop(vfs);
                     tokio::time::sleep(wait).await;
                 }

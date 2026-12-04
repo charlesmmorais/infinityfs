@@ -1,0 +1,23 @@
+[package]
+name = "infinityfs-app"
+description = "Lógica de aplicação do InfinityFS compartilhada pela CLI e pela interface gráfica."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["telegram", "mount"]
+telegram = ["infinityfs-backends/telegram"]
+mount = ["infinityfs-vfs/winfsp", "infinityfs-vfs/fuse"]
+
+[dependencies]
+infinityfs-core.workspace = true
+infinityfs-backends.workspace = true
+infinityfs-vfs.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

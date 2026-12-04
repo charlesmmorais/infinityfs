@@ -1,0 +1,36 @@
+[package]
+name = "infinityfs-gui"
+description = "Interface gráfica do InfinityFS (Tauri)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "infinityfs-gui"
+path = "src/main.rs"
+
+[features]
+default = ["telegram", "mount"]
+telegram = ["infinityfs-app/telegram", "infinityfs-backends/telegram"]
+mount = ["infinityfs-app/mount"]
+
+[dependencies]
+infinityfs-app.workspace = true
+infinityfs-core.workspace = true
+infinityfs-backends.workspace = true
+infinityfs-vfs.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[target.'cfg(windows)'.build-dependencies]
+winfsp = { version = "0.13", default-features = false, features = ["delayload"] }

@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{OnceCell, Semaphore};
 
+use crate::activity::{Activity, TransferKind};
 use crate::backend::StorageBackend;
 use crate::cache::ChunkCache;
 use crate::codec::{sha256_hex, ChunkCodec};
@@ -143,6 +144,7 @@ pub struct Engine {
     /// esperam o mesmo download em vez de baixá-lo duas vezes.
     inflight: Mutex<HashMap<String, Arc<InflightChunk>>>,
     prefetch_slots: Arc<Semaphore>,
+    activity: Arc<Activity>,
 }
 
 impl Engine {
@@ -227,7 +229,13 @@ impl Engine {
             disk: None,
             inflight: Mutex::new(HashMap::new()),
             prefetch_slots: Arc::new(Semaphore::new(DEFAULT_PREFETCH_PARALLEL)),
+            activity: Activity::new(),
         }
+    }
+
+    /// Transferências em andamento, contadores e registro de eventos.
+    pub fn activity(&self) -> &Arc<Activity> {
+        &self.activity
     }
 
     /// Liga o cache em disco (blocos cifrados, como vieram do backend).
@@ -286,14 +294,21 @@ impl Engine {
     }
 
     pub async fn put_reader<R: AsyncRead + Unpin>(&self, reader: R, vpath: &str) -> Result<(FileEntry, PutStats)> {
-        let up = self.upload(reader).await?;
+        let up = self.upload_tracked(reader, vpath, 0).await?;
         let entry = self.commit(vpath, &up)?;
         Ok((entry, up.stats))
     }
 
     /// Lê `reader` em blocos e envia os que ainda não existem no backend.
     /// O conteúdo só aparece no índice depois de [`commit`](Self::commit).
-    pub async fn upload<R: AsyncRead + Unpin>(&self, mut reader: R) -> Result<Upload> {
+    pub async fn upload<R: AsyncRead + Unpin>(&self, reader: R) -> Result<Upload> {
+        self.upload_tracked(reader, "(envio)", 0).await
+    }
+
+    /// Como [`upload`](Self::upload), aparecendo no monitor de atividade com
+    /// o nome `label` e o tamanho `total` (0 se desconhecido).
+    pub async fn upload_tracked<R: AsyncRead + Unpin>(&self, mut reader: R, label: &str, total: u64) -> Result<Upload> {
+        let progress = self.activity.start(TransferKind::Upload, label, total);
         let mut file_hash = Sha256::new();
         let mut hashes = Vec::new();
         let mut total: u64 = 0;
@@ -314,6 +329,7 @@ impl Engine {
             let exists = self.meta().get_chunk(&hash)?.is_some();
             if exists {
                 stats.deduplicated += 1;
+                self.activity.deduplicated_chunk();
             } else {
                 let remote_id = self.codec.chunk_id(&hash);
                 let blob = self.codec.encode(chunk, &remote_id)?;
@@ -322,6 +338,7 @@ impl Engine {
                 let inserted = self.meta().add_chunk(&hash, &remote_id, &reference, n as u64, stored)?;
                 if inserted {
                     stats.uploaded_bytes += stored;
+                    self.activity.uploaded_chunk(stored);
                 } else if reference != remote_id {
                     // Outro envio concorrente registrou o mesmo bloco: descarta a cópia.
                     // (Se o backend usa o próprio nome como referência, é o mesmo objeto.)
@@ -330,6 +347,7 @@ impl Engine {
                 }
             }
             hashes.push(hash);
+            progress.advance(n as u64);
 
             if n < buf.len() {
                 break; // fim do fluxo
@@ -452,6 +470,7 @@ impl Engine {
     /// duas vezes ao mesmo tempo.
     async fn fetch_chunk(&self, chunk: &ChunkEntry) -> Result<Arc<Vec<u8>>> {
         if let Some(data) = self.cache.get(&chunk.hash) {
+            self.activity.memory_hit();
             return Ok(data);
         }
         let cell = Arc::clone(self.inflight.lock().unwrap().entry(chunk.hash.clone()).or_default());
@@ -473,13 +492,24 @@ impl Engine {
         if let Some(disk) = &self.disk {
             if let Some(blob) = disk.get(&chunk.remote_id).await {
                 match self.decode_checked(&blob, chunk) {
-                    Ok(data) => return Ok(self.remember(chunk, data)),
+                    Ok(data) => {
+                        self.activity.disk_hit();
+                        return Ok(self.remember(chunk, data));
+                    }
                     // Cópia local estragada: descarta e baixa de novo.
                     Err(_) => disk.remove(&chunk.remote_id),
                 }
             }
         }
+        let progress = self.activity.start(
+            TransferKind::Download,
+            format!("bloco {}", &chunk.hash[..12.min(chunk.hash.len())]),
+            chunk.stored_size,
+        );
         let blob = self.backend.get(&chunk.backend_ref).await?;
+        progress.advance(blob.len() as u64);
+        self.activity.downloaded_chunk(blob.len() as u64);
+        drop(progress);
         let data = self.decode_checked(&blob, chunk)?;
         if let Some(disk) = &self.disk {
             disk.put(&chunk.remote_id, &blob).await;
