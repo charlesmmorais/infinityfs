@@ -14,6 +14,8 @@ use infinityfs_core::{
 
 const DB_FILE: &str = "index.db";
 const SESSION_FILE: &str = "telegram.session";
+/// Pasta do cache de blocos em disco, dentro do repositório.
+const CACHE_DIR: &str = "cache";
 
 #[derive(Parser)]
 #[command(name = "infinityfs", version, about = "Sistema de arquivos virtual, criptografado e independente de provedor")]
@@ -137,19 +139,43 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// Monta o repositório como uma unidade do Windows (requer WinFsp).
-    #[cfg(all(windows, feature = "mount"))]
+    /// Monta o repositório: unidade do Windows (WinFsp) ou pasta no Linux (FUSE).
+    #[cfg(all(any(windows, target_os = "linux"), feature = "mount"))]
     Mount {
-        /// Letra da unidade (ex.: T:) ou pasta vazia inexistente.
-        #[arg(default_value = "T:")]
-        mount_point: String,
+        /// Windows: letra da unidade (padrão T:) ou pasta inexistente.
+        /// Linux: pasta vazia existente (obrigatória).
+        mount_point: Option<String>,
         /// Nome exibido no Explorer.
+        #[cfg(windows)]
         #[arg(long, default_value = "InfinityFS")]
         label: String,
-        /// Cache de blocos em memória, em MiB.
-        #[arg(long, default_value_t = 256)]
-        cache_mib: usize,
+        /// Permite acesso a outros usuários (exige `user_allow_other` em /etc/fuse.conf).
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        allow_other: bool,
+        #[command(flatten)]
+        cache: CacheArgs,
     },
+    /// Mostra ou esvazia o cache de blocos em disco.
+    Cache {
+        /// Apaga todos os blocos guardados no cache.
+        #[arg(long)]
+        clear: bool,
+    },
+}
+
+#[derive(clap::Args)]
+#[cfg_attr(not(all(any(windows, target_os = "linux"), feature = "mount")), allow(dead_code))]
+struct CacheArgs {
+    /// Cache de blocos decifrados em memória, em MiB.
+    #[arg(long, default_value_t = 256)]
+    cache_mib: usize,
+    /// Cache em disco de blocos (cifrados), em MiB; 0 desativa.
+    #[arg(long, default_value_t = 4096)]
+    disk_cache_mib: u64,
+    /// Blocos a baixar adiantado em leituras sequenciais (streaming); 0 desativa.
+    #[arg(long, default_value_t = 2)]
+    readahead: usize,
 }
 
 #[tokio::main]
@@ -393,8 +419,32 @@ async fn run(cli: Cli) -> Result<()> {
         }
 
         #[cfg(all(windows, feature = "mount"))]
-        Cmd::Mount { mount_point, label, cache_mib } => {
-            mount(&repo, mount_point, label, cache_mib, backup).await?;
+        Cmd::Mount { mount_point, label, cache } => {
+            let target = MountTarget { mount_point: mount_point.unwrap_or_else(|| "T:".into()), label };
+            mount(&repo, target, cache, backup).await?;
+        }
+
+        #[cfg(all(target_os = "linux", feature = "mount"))]
+        Cmd::Mount { mount_point, allow_other, cache } => {
+            let Some(mount_point) = mount_point else {
+                bail!("informe a pasta onde montar, ex.: infinityfs mount ~/InfinityFS");
+            };
+            mount(&repo, MountTarget { mount_point, allow_other }, cache, backup).await?;
+        }
+
+        Cmd::Cache { clear } => {
+            let dir = repo.join(CACHE_DIR);
+            if clear {
+                let _lock = RepoLock::acquire(&repo)?;
+                if dir.exists() {
+                    std::fs::remove_dir_all(&dir)?;
+                }
+                println!("Cache em disco esvaziado ({}).", dir.display());
+            } else {
+                // Capacidade "infinita" só para contar sem expulsar nada.
+                let c = infinityfs_core::DiskCache::open(&dir, u64::MAX)?;
+                println!("Cache em disco: {} bloco(s), {} em {}", c.len(), human(c.used()), dir.display());
+            }
         }
     }
     Ok(())
@@ -403,26 +453,70 @@ async fn run(cli: Cli) -> Result<()> {
 // ---- unidade virtual ---------------------------------------------------------
 
 #[cfg(all(windows, feature = "mount"))]
-async fn mount(repo: &Path, mount_point: String, label: String, cache_mib: usize, backup: bool) -> Result<()> {
+struct MountTarget {
+    mount_point: String,
+    label: String,
+}
+
+#[cfg(all(target_os = "linux", feature = "mount"))]
+struct MountTarget {
+    mount_point: String,
+    allow_other: bool,
+}
+
+#[cfg(all(windows, feature = "mount"))]
+fn mount_os(vfs: std::sync::Arc<infinityfs_vfs::Vfs>, t: MountTarget) -> Result<infinityfs_vfs::winfsp_fs::Mounted> {
+    use infinityfs_vfs::winfsp_fs::{self, MountOptions};
+    winfsp_fs::mount(vfs, &MountOptions { mount_point: t.mount_point, label: t.label }).map_err(|e| anyhow!(e))
+}
+
+#[cfg(all(target_os = "linux", feature = "mount"))]
+fn mount_os(vfs: std::sync::Arc<infinityfs_vfs::Vfs>, t: MountTarget) -> Result<infinityfs_vfs::fuse_fs::Mounted> {
+    use infinityfs_vfs::fuse_fs::{self, MountOptions};
+    let mount_point = expand_home(&t.mount_point);
+    fuse_fs::mount(vfs, &MountOptions { mount_point, allow_other: t.allow_other }).map_err(|e| anyhow!(e))
+}
+
+#[cfg(all(target_os = "linux", feature = "mount"))]
+fn expand_home(p: &str) -> PathBuf {
+    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(p),
+    }
+}
+
+#[cfg(all(any(windows, target_os = "linux"), feature = "mount"))]
+async fn mount(repo: &Path, target: MountTarget, cache: CacheArgs, backup: bool) -> Result<()> {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use infinityfs_vfs::winfsp_fs::{self, MountOptions};
+    use infinityfs_core::DiskCache;
     use infinityfs_vfs::{staging_dir, Vfs, DEFAULT_CAPACITY};
 
     let _lock = RepoLock::acquire(repo)?;
-    let engine = Arc::new(open_engine(repo).await?.with_cache_bytes(cache_mib * 1024 * 1024));
+    let mut engine = open_engine(repo)
+        .await?
+        .with_cache_bytes(cache.cache_mib * 1024 * 1024)
+        .with_prefetch_parallel(cache.readahead.max(1));
+    if cache.disk_cache_mib > 0 {
+        engine = engine.with_disk_cache(DiskCache::open(repo.join(CACHE_DIR), cache.disk_cache_mib * 1024 * 1024)?);
+    }
+    let engine = Arc::new(engine);
     let backend = engine.backend_name().to_owned();
     let vfs = Vfs::new(engine, tokio::runtime::Handle::current(), staging_dir(repo), DEFAULT_CAPACITY)?;
+    vfs.set_readahead(cache.readahead);
     let resumed = vfs.pending_uploads();
     if resumed > 0 {
         println!("Retomando {resumed} envio(s) pendente(s) da última sessão.");
     }
 
-    // O WinFsp cria as próprias threads; a montagem em si é síncrona.
-    let opts = MountOptions { mount_point: mount_point.clone(), label };
-    let mounted = tokio::task::block_in_place(|| winfsp_fs::mount(Arc::clone(&vfs), &opts)).map_err(|e| anyhow!(e))?;
+    // O WinFsp/FUSE criam as próprias threads; a montagem em si é síncrona.
+    let mount_point = target.mount_point.clone();
+    let mounted = tokio::task::block_in_place(|| mount_os(Arc::clone(&vfs), target))?;
     println!("InfinityFS montado em {mount_point} (backend: {backend}). Pressione Ctrl+C para desmontar.");
+    if cache.disk_cache_mib > 0 {
+        println!("Cache em disco: até {} em {}.", human(cache.disk_cache_mib * 1024 * 1024), repo.join(CACHE_DIR).display());
+    }
     println!("Arquivos gravados aparecem na hora e são enviados em segundo plano ao serem fechados.");
 
     // Mostra a fila de envio enquanto a unidade está montada e, com a fila
@@ -452,7 +546,7 @@ async fn mount(repo: &Path, mount_point: String, label: String, cache_mib: usize
         })
     };
 
-    tokio::signal::ctrl_c().await?;
+    shutdown_signal().await?;
     progress.abort();
     println!("Desmontando {mount_point}…");
     tokio::task::block_in_place(|| mounted.unmount());
@@ -466,12 +560,28 @@ async fn mount(repo: &Path, mount_point: String, label: String, cache_mib: usize
         }
         println!("Aguardando {n} envio(s)… (Ctrl+C de novo para sair; eles serão retomados na próxima montagem)");
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
+            _ = shutdown_signal() => break,
             _ = tokio::time::sleep(Duration::from_secs(5)) => {}
         }
     }
     auto_backup(vfs.engine(), backup).await;
     println!("Desmontado.");
+    Ok(())
+}
+
+/// Espera Ctrl+C ou, no Linux/Unix, SIGTERM (systemd, `kill`).
+#[cfg_attr(not(all(any(windows, target_os = "linux"), feature = "mount")), allow(dead_code))]
+async fn shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r?,
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
     Ok(())
 }
 

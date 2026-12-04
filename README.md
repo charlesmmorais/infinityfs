@@ -3,10 +3,11 @@
 Sistema de arquivos virtual, **criptografado** e **independente de provedor**, escrito em Rust.
 O Telegram é um dos backends de armazenamento — não o único.
 
-> **Status: v0.3 (Secure Storage).** Linha de comando completa (envio, download,
-> deduplicação, criptografia, verificação, coleta de lixo), montagem como unidade do
-> Windows via [WinFsp](https://winfsp.dev) e **backup cifrado do índice no backend**:
-> com o backend e a senha você reconstrói tudo, mesmo perdendo o computador.
+> **Status: v0.4.** Linha de comando completa (envio, download, deduplicação,
+> criptografia, verificação, coleta de lixo), montagem como unidade do Windows via
+> [WinFsp](https://winfsp.dev) ou como pasta no **Linux via FUSE**, **backup cifrado do
+> índice no backend** (com o backend e a senha você reconstrói tudo) e **cache em disco +
+> pré-busca** para assistir vídeos e abrir arquivos grandes sem esperar a rede a cada bloco.
 
 ## Por que não usar só um "HD ilimitado no Telegram"?
 
@@ -39,7 +40,23 @@ Blocos no backend são imutáveis e o envio é lento, então a unidade usa *writ
 3. Uma tarefa em segundo plano cifra e envia os blocos; só depois o snapshot é apagado.
    Se o programa cair, a fila é **retomada** na próxima montagem.
 
-Leituras de arquivos remotos baixam só os blocos necessários, com um cache LRU em memória.
+### Leitura: cache em dois níveis e pré-busca
+
+Leituras de arquivos remotos baixam só os blocos necessários:
+
+```
+leitura ──► cache em memória (blocos decifrados, 256 MiB)
+              └─► cache em disco (<repo>/cache, blocos ainda cifrados, 4 GiB)
+                    └─► backend
+```
+
+- O **cache em disco** guarda os blocos exatamente como vieram do backend — **cifrados** —, então
+  não deixa conteúdo em claro no disco. Sobrevive a reinícios e é limitado por LRU.
+  Uma cópia local corrompida é descartada e baixada de novo.
+- **Pré-busca**: quando um arquivo é lido em sequência (vídeo, cópia, `cat`), os próximos blocos
+  (2, por padrão) começam a ser baixados em paralelo enquanto o atual é consumido. Leituras
+  aleatórias (pular no vídeo) não disparam downloads extras.
+- Leituras simultâneas do mesmo bloco esperam **um único** download.
 
 ### Backup do índice e recuperação de desastre
 
@@ -62,13 +79,13 @@ O backend nunca vê nomes de arquivos: o snapshot é cifrado como qualquer outro
 | --- | --- |
 | `infinityfs-core` | Motor: codec (zstd + AES-GCM), chaves (scrypt), índice SQLite com pastas, deduplicação, cache, verificação, GC, lock do repositório |
 | `infinityfs-backends` | `LocalBackend` (pasta/HD externo/NAS) e `TelegramBackend` (MTProto via [grammers]) |
-| `infinityfs-vfs` | Sistema de arquivos virtual: camada portátil (`Vfs`, testável sem WinFsp) + adaptador WinFsp |
+| `infinityfs-vfs` | Sistema de arquivos virtual: camada portátil (`Vfs`, testável sem WinFsp/FUSE) + adaptadores WinFsp (Windows) e FUSE (Linux) |
 | `infinityfs-cli` | Binário `infinityfs` |
 
 ## Compilando
 
-Requisitos: Rust 1.89+, Visual Studio Build Tools (C++) e **libclang**, usada para gerar as
-ligações com o WinFsp. O Build Tools já traz a libclang; basta apontar para ela:
+**Windows** — requisitos: Rust 1.89+, Visual Studio Build Tools (C++) e **libclang**, usada para
+gerar as ligações com o WinFsp. O Build Tools já traz a libclang; basta apontar para ela:
 
 ```powershell
 $env:LIBCLANG_PATH = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
@@ -77,6 +94,14 @@ cargo build --release
 
 O binário fica em `target\release\infinityfs.exe`. Ele abre normalmente sem o WinFsp instalado
 (a DLL é carregada sob demanda); só o comando `mount` exige o WinFsp.
+
+**Linux** — requisitos: Rust 1.89+, um compilador C (`build-essential`) e, para montar, o pacote
+`fuse3` (fornece o `fusermount3`; não é preciso a `libfuse-dev`):
+
+```bash
+sudo apt install build-essential fuse3
+cargo build --release      # binário em target/release/infinityfs
+```
 
 Para compilar sem a unidade virtual (dispensa a libclang) ou sem o Telegram, escolha as *features*:
 `cargo build --release -p infinityfs-cli --no-default-features --features telegram`.
@@ -121,6 +146,30 @@ infinityfs mount T:
 A unidade `T:` aparece no Explorer com 1 PB de capacidade anunciada. Copie, abra, edite, renomeie
 e apague arquivos normalmente. **Ctrl+C** desmonta e espera os envios pendentes terminarem.
 
+### Pasta montada no Linux (FUSE)
+
+```bash
+mkdir -p ~/InfinityFS
+infinityfs mount ~/InfinityFS
+```
+
+Funciona com qualquer programa (gerenciador de arquivos, `cp`, `rsync`, players de vídeo).
+**Ctrl+C** (ou `kill`/SIGTERM, útil com systemd) desmonta e espera os envios. Diferenças em relação
+a um sistema de arquivos Linux comum: nomes **não distinguem maiúsculas/minúsculas** (o índice é o
+mesmo do Windows), e permissões, dono, links e datas definidas com `touch` não são guardados — tudo
+aparece como do usuário que montou (`644`/`755`). Use `--allow-other` para dar acesso a outros
+usuários (exige `user_allow_other` em `/etc/fuse.conf`).
+
+### Opções de cache da montagem
+
+| Opção | Padrão | O que faz |
+| --- | --- | --- |
+| `--cache-mib` | 256 | Cache de blocos decifrados em memória |
+| `--disk-cache-mib` | 4096 | Cache em disco de blocos cifrados (`0` desliga) |
+| `--readahead` | 2 | Blocos baixados adiantado em leitura sequencial (`0` desliga) |
+
+`infinityfs cache` mostra o uso do cache em disco; `infinityfs cache --clear` o esvazia.
+
 Enquanto a unidade está montada, o repositório fica travado para os comandos que alteram o índice
 (`put`, `rm`, `mv`, `mkdir`, `gc`, `backup`, `restore`); `ls`, `get`, `info` e `verify` continuam funcionando.
 
@@ -156,7 +205,8 @@ Alterações feitas depois do último backup não estarão no índice restaurado
 | `gc` | Apaga do backend os blocos que nenhum arquivo usa mais |
 | `verify [prefixo]` | Baixa e confere todos os blocos |
 | `info` | Estatísticas e economia por deduplicação/compressão |
-| `mount [T:] [--label] [--cache-mib]` | Monta como unidade do Windows (WinFsp) |
+| `mount [T: \| pasta] [opções de cache]` | Monta como unidade do Windows (WinFsp) ou pasta no Linux (FUSE) |
+| `cache [--clear]` | Mostra ou esvazia o cache de blocos em disco |
 | `backup [--force]` | Envia o backup cifrado do índice (automático após alterações) |
 | `restore [--backend …] [--force]` | Reconstrói o índice a partir do backend |
 
@@ -176,8 +226,9 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
   segredos) e o tamanho aproximado do índice.
 - **`telegram.session` dá acesso total à sua conta do Telegram.** Proteja essa pasta.
 - O índice local e a pasta `staging` (arquivos em edição ou aguardando envio) ficam **em texto claro**
-  no seu disco; só os blocos no backend são cifrados. Use BitLocker se o computador for compartilhado.
-- Na unidade virtual, permissões NTFS, atributos e datas definidos manualmente não são guardados.
+  no seu disco; os blocos no backend e no cache em disco são cifrados. Use BitLocker/LUKS se o
+  computador for compartilhado.
+- Na unidade virtual, permissões (NTFS ou Unix), atributos e datas definidos manualmente não são guardados.
 - Editar um arquivo grande pela unidade exige espaço livre local equivalente até ele ser enviado.
 - O Telegram não oferece SLA nem garantia de durabilidade, e contas podem sofrer limites ou bloqueios.
   **Não use como cópia única de nada importante.**
@@ -190,7 +241,7 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 | v0.1 | Storage Engine — blocos, criptografia, deduplicação, SQLite, CLI, backends local e Telegram | ✅ |
 | v0.2 | Unidade virtual no Windows (WinFsp), pastas, leitura parcial com cache em memória, envio em segundo plano | ✅ |
 | v0.3 | Backup cifrado do índice no backend (automático, 3 snapshots) e reconstrução a partir dele | ✅ |
-| v0.4 | Cache em disco, pré-busca para streaming, FUSE no Linux | |
+| v0.4 | Cache em disco (cifrado), pré-busca para streaming, FUSE no Linux | ✅ |
 | v0.5 | Interface gráfica (Tauri + React) e monitor de transferências | |
 | v1.0 | Múltiplos backends (S3, WebDAV), sincronização e versionamento | |
 
@@ -200,7 +251,10 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 cargo test --workspace
 ```
 
-A lógica da unidade virtual (`infinityfs-vfs/tests`) é testada sem o WinFsp.
+A lógica da unidade virtual (`infinityfs-vfs/tests`) é testada sem WinFsp nem FUSE. A CI (GitHub
+Actions) roda os testes no Windows e no Linux e faz uma **montagem FUSE de verdade** no Linux
+(`scripts/fuse-smoke.sh`): copia, edita, renomeia e apaga arquivos pela pasta montada, remonta e
+confere o conteúdo — inclusive lendo só do cache em disco, com o backend fora do ar.
 
 ## Licença
 

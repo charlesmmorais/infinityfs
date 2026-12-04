@@ -64,6 +64,8 @@ pub struct OpenFile {
     state: Mutex<FileState>,
     handles: AtomicUsize,
     deleted: AtomicBool,
+    /// Fim da última leitura remota, para detectar leitura sequencial.
+    read_end: AtomicU64,
 }
 
 impl OpenFile {
@@ -112,6 +114,7 @@ pub struct Vfs {
     next_id: AtomicU64,
     in_flight: Arc<(Mutex<usize>, Condvar)>,
     capacity: u64,
+    readahead: AtomicUsize,
 }
 
 /// Chave da tabela de arquivos abertos: comparação sem caixa (só ASCII, como o SQLite).
@@ -145,6 +148,7 @@ impl Vfs {
             next_id: AtomicU64::new(1),
             in_flight: Arc::new((Mutex::new(0), Condvar::new())),
             capacity,
+            readahead: AtomicUsize::new(crate::DEFAULT_READAHEAD),
         });
         rt.spawn(uploader(Arc::downgrade(&vfs), rx));
         vfs.resume_pending()?;
@@ -153,6 +157,12 @@ impl Vfs {
 
     pub fn engine(&self) -> &Arc<Engine> {
         &self.engine
+    }
+
+    /// Quantos blocos à frente baixar quando um arquivo remoto é lido em
+    /// sequência (0 desliga a pré-busca).
+    pub fn set_readahead(&self, chunks: usize) {
+        self.readahead.store(chunks, Ordering::Relaxed);
     }
 
     fn table(&self) -> MutexGuard<'_, HashMap<String, Arc<OpenFile>>> {
@@ -183,6 +193,7 @@ impl Vfs {
                 state: Mutex::new(FileState::Uploading { snapshot: snapshot.clone(), size: meta.len(), created: ts, modified: ts, job }),
                 handles: AtomicUsize::new(0),
                 deleted: AtomicBool::new(false),
+                read_end: AtomicU64::new(0),
             });
             self.table().insert(key(&p.path), Arc::clone(&file));
             self.enqueue(Job { id: job, snapshot, file });
@@ -285,6 +296,7 @@ impl Vfs {
             state: Mutex::new(make()?),
             handles: AtomicUsize::new(1),
             deleted: AtomicBool::new(false),
+            read_end: AtomicU64::new(0),
         });
         table.insert(key(path), Arc::clone(&f));
         Ok(f)
@@ -376,8 +388,16 @@ impl Vfs {
                 },
             }
         };
+        // Leitura sequencial (continua de onde a anterior parou): começa a
+        // baixar os próximos blocos enquanto este é lido.
+        let ahead = self.readahead.load(Ordering::Relaxed);
+        if ahead > 0 && f.read_end.load(Ordering::Relaxed) == offset {
+            self.engine.prefetch(&self.rt, &map, offset, ahead);
+        }
         // Leitura remota sem segurar o lock do arquivo.
-        self.block_on(self.engine.read_at(&map, offset, buf))
+        let n = self.block_on(self.engine.read_at(&map, offset, buf))?;
+        f.read_end.store(offset + n as u64, Ordering::Relaxed);
+        Ok(n)
     }
 
     /// Garante que o arquivo esteja em edição local e devolve o estado travado.

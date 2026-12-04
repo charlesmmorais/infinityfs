@@ -14,7 +14,7 @@ path = "src/main.rs"
 [features]
 default = ["telegram", "mount"]
 telegram = ["infinityfs-backends/telegram"]
-mount = ["dep:infinityfs-vfs", "infinityfs-vfs/winfsp"]
+mount = ["dep:infinityfs-vfs", "infinityfs-vfs/winfsp", "infinityfs-vfs/fuse"]
 
 [dependencies]
 infinityfs-core.workspace = true

@@ -4,15 +4,18 @@
 //! threads (`Arc<Engine>`), o que a unidade virtual precisa. O banco SQLite
 //! fica atrás de um `Mutex`, que nunca é mantido durante E/S de rede.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{OnceCell, Semaphore};
 
 use crate::backend::StorageBackend;
 use crate::cache::ChunkCache;
 use crate::codec::{sha256_hex, ChunkCodec};
+use crate::disk_cache::DiskCache;
 use crate::keys::{random_salt, MasterKey};
 use crate::metadata::{ChunkEntry, FileEntry, MetadataStore, Stats};
 use crate::{Error, Result};
@@ -24,6 +27,8 @@ pub const FORMAT_VERSION: &str = "1";
 pub const DEFAULT_CHUNK_SIZE: usize = 32 * 1024 * 1024;
 /// Cache padrão de blocos decifrados em memória.
 pub const DEFAULT_CACHE_BYTES: usize = 256 * 1024 * 1024;
+/// Downloads de pré-busca simultâneos, por padrão.
+pub const DEFAULT_PREFETCH_PARALLEL: usize = 2;
 /// Folga para cabeçalho, nonce e tag GCM.
 const CHUNK_OVERHEAD: u64 = 64;
 
@@ -104,8 +109,16 @@ impl ChunkMap {
         self.size
     }
 
+    pub fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
     /// Índice do bloco que contém o byte `offset`.
-    fn locate(&self, offset: u64) -> Option<usize> {
+    pub fn locate(&self, offset: u64) -> Option<usize> {
         if offset >= self.size {
             return None;
         }
@@ -116,12 +129,20 @@ impl ChunkMap {
     }
 }
 
+/// Download de um bloco que pode estar em andamento.
+type InflightChunk = OnceCell<Arc<Vec<u8>>>;
+
 pub struct Engine {
     meta: Mutex<MetadataStore>,
     pub(crate) backend: Box<dyn StorageBackend>,
     pub(crate) codec: ChunkCodec,
     pub(crate) chunk_size: usize,
     cache: ChunkCache,
+    disk: Option<DiskCache>,
+    /// Downloads em andamento, por hash: leituras e pré-buscas do mesmo bloco
+    /// esperam o mesmo download em vez de baixá-lo duas vezes.
+    inflight: Mutex<HashMap<String, Arc<InflightChunk>>>,
+    prefetch_slots: Arc<Semaphore>,
 }
 
 impl Engine {
@@ -197,7 +218,32 @@ impl Engine {
     }
 
     fn assemble(meta: MetadataStore, backend: Box<dyn StorageBackend>, codec: ChunkCodec, chunk_size: usize) -> Self {
-        Self { meta: Mutex::new(meta), backend, codec, chunk_size, cache: ChunkCache::new(DEFAULT_CACHE_BYTES) }
+        Self {
+            meta: Mutex::new(meta),
+            backend,
+            codec,
+            chunk_size,
+            cache: ChunkCache::new(DEFAULT_CACHE_BYTES),
+            disk: None,
+            inflight: Mutex::new(HashMap::new()),
+            prefetch_slots: Arc::new(Semaphore::new(DEFAULT_PREFETCH_PARALLEL)),
+        }
+    }
+
+    /// Liga o cache em disco (blocos cifrados, como vieram do backend).
+    pub fn with_disk_cache(mut self, cache: DiskCache) -> Self {
+        self.disk = Some(cache);
+        self
+    }
+
+    pub fn disk_cache(&self) -> Option<&DiskCache> {
+        self.disk.as_ref()
+    }
+
+    /// Quantos blocos a pré-busca pode baixar ao mesmo tempo (mínimo 1).
+    pub fn with_prefetch_parallel(mut self, n: usize) -> Self {
+        self.prefetch_slots = Arc::new(Semaphore::new(n.max(1)));
+        self
     }
 
     /// Ajusta o tamanho do cache de blocos em memória (0 desativa).
@@ -371,18 +417,89 @@ impl Engine {
         Ok(done)
     }
 
+    /// Pré-busca: começa a baixar, em segundo plano, até `count` blocos
+    /// depois do que contém `offset`, para que uma leitura sequencial
+    /// (vídeo, cópia) não espere a rede a cada bloco. Blocos já em memória
+    /// ou já sendo baixados são pulados. Os downloads são limitados por
+    /// [`with_prefetch_parallel`](Self::with_prefetch_parallel); erros são
+    /// ignorados (a leitura de verdade tenta de novo).
+    ///
+    /// Devolve quantos downloads foram agendados.
+    pub fn prefetch(self: &Arc<Self>, rt: &tokio::runtime::Handle, map: &Arc<ChunkMap>, offset: u64, count: usize) -> usize {
+        let Some(first) = map.locate(offset) else { return 0 };
+        let mut scheduled = 0;
+        for i in first + 1..(first + 1 + count).min(map.len()) {
+            let chunk = &map.chunks[i];
+            if self.cache.contains(&chunk.hash) || self.inflight.lock().unwrap().contains_key(&chunk.hash) {
+                continue;
+            }
+            let engine = Arc::clone(self);
+            let chunk = chunk.clone();
+            rt.spawn(async move {
+                let Ok(_slot) = Arc::clone(&engine.prefetch_slots).acquire_owned().await else { return };
+                let _ = engine.fetch_chunk(&chunk).await;
+            });
+            scheduled += 1;
+        }
+        scheduled
+    }
+
+    /// Diz se o bloco já está no cache em memória (usado em testes e diagnósticos).
+    pub fn is_cached(&self, hash: &str) -> bool {
+        self.cache.contains(hash)
+    }
+
+    /// Busca um bloco: memória → disco → backend, sem baixar o mesmo bloco
+    /// duas vezes ao mesmo tempo.
     async fn fetch_chunk(&self, chunk: &ChunkEntry) -> Result<Arc<Vec<u8>>> {
         if let Some(data) = self.cache.get(&chunk.hash) {
             return Ok(data);
         }
+        let cell = Arc::clone(self.inflight.lock().unwrap().entry(chunk.hash.clone()).or_default());
+        let result = cell.get_or_try_init(|| self.load_chunk(chunk)).await.map(Arc::clone);
+        // Quem chegar depois encontra o bloco no cache em memória.
+        {
+            let mut inflight = self.inflight.lock().unwrap();
+            if inflight.get(&chunk.hash).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+                inflight.remove(&chunk.hash);
+            }
+        }
+        result
+    }
+
+    async fn load_chunk(&self, chunk: &ChunkEntry) -> Result<Arc<Vec<u8>>> {
+        if let Some(data) = self.cache.get(&chunk.hash) {
+            return Ok(data);
+        }
+        if let Some(disk) = &self.disk {
+            if let Some(blob) = disk.get(&chunk.remote_id).await {
+                match self.decode_checked(&blob, chunk) {
+                    Ok(data) => return Ok(self.remember(chunk, data)),
+                    // Cópia local estragada: descarta e baixa de novo.
+                    Err(_) => disk.remove(&chunk.remote_id),
+                }
+            }
+        }
         let blob = self.backend.get(&chunk.backend_ref).await?;
-        let data = self.codec.decode(&blob, &chunk.remote_id, chunk.size as usize)?;
+        let data = self.decode_checked(&blob, chunk)?;
+        if let Some(disk) = &self.disk {
+            disk.put(&chunk.remote_id, &blob).await;
+        }
+        Ok(self.remember(chunk, data))
+    }
+
+    fn decode_checked(&self, blob: &[u8], chunk: &ChunkEntry) -> Result<Vec<u8>> {
+        let data = self.codec.decode(blob, &chunk.remote_id, chunk.size as usize)?;
         if data.len() as u64 != chunk.size || sha256_hex(&data) != chunk.hash {
             return Err(Error::Integrity(format!("bloco {} corrompido", chunk.hash)));
         }
+        Ok(data)
+    }
+
+    fn remember(&self, chunk: &ChunkEntry, data: Vec<u8>) -> Arc<Vec<u8>> {
         let data = Arc::new(data);
         self.cache.insert(&chunk.hash, Arc::clone(&data));
-        Ok(data)
+        data
     }
 
     // ---- gerenciamento ---------------------------------------------------------
@@ -425,6 +542,9 @@ impl Engine {
         for c in orphans {
             self.backend.delete(&c.backend_ref).await?;
             self.meta().remove_chunk(&c.hash)?;
+            if let Some(disk) = &self.disk {
+                disk.remove(&c.remote_id);
+            }
             removed += 1;
             freed += c.stored_size;
         }
@@ -443,11 +563,7 @@ impl Engine {
             for c in &chunks {
                 let result = async {
                     let blob = self.backend.get(&c.backend_ref).await?;
-                    let data = self.codec.decode(&blob, &c.remote_id, c.size as usize)?;
-                    if data.len() as u64 != c.size || sha256_hex(&data) != c.hash {
-                        return Err(Error::Integrity(format!("bloco {} corrompido", c.hash)));
-                    }
-                    Ok(data)
+                    self.decode_checked(&blob, c)
                 }
                 .await;
                 match result {

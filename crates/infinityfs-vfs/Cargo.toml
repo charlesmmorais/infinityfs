@@ -7,8 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["winfsp"]
+default = ["winfsp", "fuse"]
 winfsp = ["dep:winfsp", "dep:windows"]
+fuse = ["dep:fuser", "dep:libc"]
 
 [dependencies]
 infinityfs-core.workspace = true
@@ -24,6 +25,10 @@ windows = { version = "0.61", optional = true, features = [
     "Win32_System_Memory",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Sem a feature "libfuse": monta via `fusermount3`, sem precisar da libfuse-dev.
+fuser = { version = "0.19", optional = true, default-features = false }
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

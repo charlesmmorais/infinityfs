@@ -39,6 +39,11 @@ impl ChunkCache {
         })
     }
 
+    /// Diz se o bloco está no cache, sem mexer na ordem LRU.
+    pub fn contains(&self, hash: &str) -> bool {
+        self.inner.lock().unwrap().entries.contains_key(hash)
+    }
+
     pub fn insert(&self, hash: &str, data: Arc<Vec<u8>>) {
         if data.len() > self.capacity {
             return;

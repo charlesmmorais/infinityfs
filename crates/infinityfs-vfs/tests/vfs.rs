@@ -274,3 +274,41 @@ fn rewrite_while_uploading_keeps_latest() {
     assert_eq!(f.stored("/v.txt"), vec![b'4'; 150]);
     assert_eq!(f.read_all("/v.txt"), vec![b'4'; 150]);
 }
+
+#[test]
+fn sequential_reads_prefetch_next_chunks() {
+    let f = fixture();
+    let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 % 251) as u8).collect(); // 10 blocos de 100
+    f.rt.block_on(f.vfs.engine().put_bytes(&data, "/video.bin")).unwrap();
+    let hashes: Vec<String> = {
+        let e = f.vfs.engine();
+        let id = e.stat("/video.bin").unwrap().id;
+        e.meta().file_chunks(id).unwrap().into_iter().map(|c| c.hash).collect()
+    };
+    let cached = |i: usize| f.vfs.engine().is_cached(&hashes[i]);
+    let wait_for = |i: usize| {
+        for _ in 0..200 {
+            if cached(i) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+
+    let h = f.vfs.open("/video.bin").unwrap();
+    let mut buf = [0u8; 50];
+    // Leitura do início: sequencial, pré-busca os blocos 1 e 2.
+    f.vfs.read(&h, 0, &mut buf).unwrap();
+    assert!(wait_for(1) && wait_for(2));
+    assert!(!cached(3));
+    // Salto (leitura aleatória): sem pré-busca.
+    f.vfs.read(&h, 700, &mut buf).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!cached(8));
+    // Continua de onde parou: agora sim.
+    f.vfs.read(&h, 750, &mut buf).unwrap();
+    assert!(wait_for(8) && wait_for(9));
+    assert_eq!(&buf[..], &data[750..800]);
+    f.vfs.close(h).unwrap();
+}

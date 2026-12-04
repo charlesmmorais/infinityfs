@@ -117,7 +117,7 @@ impl TelegramBackend {
     }
 
     fn peer(&self) -> Result<PeerRef> {
-        self.peer.clone().ok_or_else(|| backend_err("chat de destino não resolvido (chame resolve_target)"))
+        self.peer.ok_or_else(|| backend_err("chat de destino não resolvido (chame resolve_target)"))
     }
 
     pub fn target(&self) -> &Target {

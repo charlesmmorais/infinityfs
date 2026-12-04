@@ -9,6 +9,9 @@ use infinityfs_core::{BackendRef, Engine, EngineOptions, Error, MetadataStore, R
 struct MemBackend {
     objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     puts: Arc<Mutex<u64>>,
+    gets: Arc<Mutex<u64>>,
+    /// Atraso artificial em `get`, em ms (simula a rede).
+    get_delay_ms: Arc<Mutex<u64>>,
 }
 
 #[async_trait]
@@ -22,6 +25,11 @@ impl StorageBackend for MemBackend {
         Ok(name.to_owned())
     }
     async fn get(&self, r: &BackendRef) -> Result<Vec<u8>> {
+        *self.gets.lock().unwrap() += 1;
+        let delay = *self.get_delay_ms.lock().unwrap();
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
         self.objects.lock().unwrap().get(r).cloned().ok_or_else(|| Error::Backend("ausente".into()))
     }
     async fn delete(&self, r: &BackendRef) -> Result<()> {
@@ -129,10 +137,9 @@ async fn tampering_is_detected() {
     let be = MemBackend::default();
     let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(100)).unwrap();
     e.put_bytes(&pseudo_random(250, 9), "/t").await.unwrap();
-    for blob in be.objects.lock().unwrap().values_mut() {
+    if let Some(blob) = be.objects.lock().unwrap().values_mut().next() {
         let i = blob.len() / 2;
         blob[i] ^= 1;
-        break;
     }
     assert!(matches!(e.get_bytes("/t").await, Err(Error::Integrity(_))));
     let r = e.verify("/").await.unwrap();
@@ -292,5 +299,124 @@ mod backup {
         for blob in be.objects.lock().unwrap().values() {
             assert!(!blob.windows(16).any(|w| w == b"Relatorio-Secret"));
         }
+    }
+}
+
+mod caching {
+    use super::*;
+    use infinityfs_core::DiskCache;
+
+    #[tokio::test]
+    async fn disk_cache_survives_restart_and_stays_encrypted() {
+        let be = MemBackend::default();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("index.db");
+        let secret = b"segredo-em-claro-que-nao-pode-ir-para-o-disco".repeat(40);
+        {
+            let e = Engine::init(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), Some(PASS), opts(500))
+                .unwrap()
+                .with_disk_cache(DiskCache::open(dir.path().join("cache"), 1 << 20).unwrap());
+            e.put_bytes(&secret, "/s").await.unwrap();
+            assert_eq!(e.get_bytes("/s").await.unwrap(), secret);
+            assert_eq!(e.disk_cache().unwrap().len(), 4);
+        }
+        // Nada em claro nos arquivos do cache.
+        for sub in std::fs::read_dir(dir.path().join("cache")).unwrap() {
+            for f in std::fs::read_dir(sub.unwrap().path()).unwrap() {
+                let bytes = std::fs::read(f.unwrap().path()).unwrap();
+                assert!(!bytes.windows(16).any(|w| w == &secret[..16]));
+            }
+        }
+        // Reabre sem cache em memória: o backend não é consultado.
+        let gets_before = *be.gets.lock().unwrap();
+        let e = Engine::open(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), Some(PASS))
+            .unwrap()
+            .with_cache_bytes(0)
+            .with_disk_cache(DiskCache::open(dir.path().join("cache"), 1 << 20).unwrap());
+        assert_eq!(e.get_bytes("/s").await.unwrap(), secret);
+        assert_eq!(*be.gets.lock().unwrap(), gets_before);
+    }
+
+    #[tokio::test]
+    async fn corrupted_disk_copy_is_refetched() {
+        let be = MemBackend::default();
+        let dir = tempfile::tempdir().unwrap();
+        let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(500))
+            .unwrap()
+            .with_cache_bytes(0)
+            .with_disk_cache(DiskCache::open(dir.path(), 1 << 20).unwrap());
+        let data = pseudo_random(400, 9);
+        e.put_bytes(&data, "/f").await.unwrap();
+        e.get_bytes("/f").await.unwrap();
+        // Estraga a cópia local.
+        for sub in std::fs::read_dir(dir.path()).unwrap() {
+            for f in std::fs::read_dir(sub.unwrap().path()).unwrap() {
+                let path = f.unwrap().path();
+                let mut b = std::fs::read(&path).unwrap();
+                let last = b.len() - 1;
+                b[last] ^= 1;
+                std::fs::write(&path, b).unwrap();
+            }
+        }
+        let gets = *be.gets.lock().unwrap();
+        assert_eq!(e.get_bytes("/f").await.unwrap(), data);
+        assert_eq!(*be.gets.lock().unwrap(), gets + 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_reads_download_once() {
+        let be = MemBackend::default();
+        let e = Arc::new(
+            Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), None, opts(1000)).unwrap(),
+        );
+        e.put_bytes(&pseudo_random(1000, 3), "/one").await.unwrap();
+        *be.get_delay_ms.lock().unwrap() = 100;
+        let map = Arc::new(e.chunk_map(&e.stat("/one").unwrap()).unwrap());
+        let tasks: Vec<_> = (0..8)
+            .map(|i| {
+                let (e, map) = (Arc::clone(&e), Arc::clone(&map));
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 10];
+                    e.read_at(&map, i * 100, &mut buf).await.unwrap()
+                })
+            })
+            .collect();
+        for t in tasks {
+            assert_eq!(t.await.unwrap(), 10);
+        }
+        assert_eq!(*be.gets.lock().unwrap(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prefetch_loads_following_chunks() {
+        let be = MemBackend::default();
+        let e = Arc::new(
+            Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), None, opts(100)).unwrap(),
+        );
+        let data = pseudo_random(1000, 4); // 10 blocos
+        e.put_bytes(&data, "/v").await.unwrap();
+        let map = Arc::new(e.chunk_map(&e.stat("/v").unwrap()).unwrap());
+        let rt = tokio::runtime::Handle::current();
+        assert_eq!(e.prefetch(&rt, &map, 150, 3), 3); // blocos 2, 3 e 4
+        for _ in 0..100 {
+            if *be.gets.lock().unwrap() == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let id = e.stat("/v").unwrap().id;
+        let chunks = e.meta().file_chunks(id).unwrap();
+        let cached: Vec<bool> = chunks.iter().map(|c| e.is_cached(&c.hash)).collect();
+        assert_eq!(cached, [false, false, true, true, true, false, false, false, false, false]);
+        // Já em cache: nada novo a agendar; o fim do arquivo limita a janela.
+        assert_eq!(e.prefetch(&rt, &map, 150, 3), 0);
+        assert_eq!(e.prefetch(&rt, &map, 850, 5), 1);
+        // Ler os blocos pré-buscados não vai ao backend.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let gets = *be.gets.lock().unwrap();
+        let mut buf = vec![0u8; 300];
+        e.read_at(&map, 200, &mut buf).await.unwrap();
+        assert_eq!(buf, data[200..500]);
+        assert_eq!(*be.gets.lock().unwrap(), gets);
     }
 }
