@@ -26,6 +26,18 @@ pub enum Error {
     #[error("caminho inválido: {0}")]
     InvalidPath(String),
 
+    #[error("é uma pasta: {0}")]
+    IsDirectory(String),
+
+    #[error("não é uma pasta: {0}")]
+    NotADirectory(String),
+
+    #[error("pasta não está vazia: {0}")]
+    DirectoryNotEmpty(String),
+
+    #[error("repositório em uso por outro processo (unidade montada?): {0}")]
+    Locked(String),
+
     #[error("configuração inválida: {0}")]
     Config(String),
 }

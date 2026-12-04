@@ -5,22 +5,28 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+build = "build.rs"
 
 [[bin]]
 name = "infinityfs"
 path = "src/main.rs"
 
 [features]
-default = ["telegram"]
+default = ["telegram", "mount"]
 telegram = ["infinityfs-backends/telegram"]
+mount = ["dep:infinityfs-vfs", "infinityfs-vfs/winfsp"]
 
 [dependencies]
 infinityfs-core.workspace = true
 infinityfs-backends.workspace = true
+infinityfs-vfs = { workspace = true, optional = true, default-features = false }
 anyhow.workspace = true
 clap.workspace = true
 rpassword.workspace = true
 tokio.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winfsp = { version = "0.13", default-features = false, features = ["delayload"] }
 
 [dev-dependencies]
 tempfile.workspace = true

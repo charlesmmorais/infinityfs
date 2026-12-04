@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/infinityfs-core",
     "crates/infinityfs-backends",
+    "crates/infinityfs-vfs",
     "crates/infinityfs-cli",
 ]
 
@@ -11,16 +12,17 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/charlesmmorais/infinityfs"
-rust-version = "1.80"
+rust-version = "1.89"
 
 [workspace.dependencies]
 infinityfs-core = { path = "crates/infinityfs-core" }
+infinityfs-vfs = { path = "crates/infinityfs-vfs", default-features = false }
 infinityfs-backends = { path = "crates/infinityfs-backends", default-features = false }
 
 anyhow = "1"
 thiserror = "2"
 async-trait = "0.1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "signal"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 aes-gcm = "0.10"
 sha2 = "0.10"

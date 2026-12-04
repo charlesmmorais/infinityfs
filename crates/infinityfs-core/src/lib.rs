@@ -3,18 +3,25 @@
 //! Um arquivo lógico é dividido em blocos de tamanho fixo. Cada bloco é
 //! identificado pelo SHA-256 do seu conteúdo (o que dá deduplicação de graça),
 //! comprimido com zstd, cifrado com AES-256-GCM e enviado a um
-//! [`StorageBackend`]. O índice (quais blocos compõem cada arquivo) fica num
-//! banco SQLite local.
+//! [`StorageBackend`]. O índice (quais blocos compõem cada arquivo, e as
+//! pastas) fica num banco SQLite local.
 
 pub mod backend;
+pub mod backup;
+pub mod cache;
 pub mod codec;
 pub mod engine;
 pub mod error;
 pub mod keys;
+pub mod lock;
 pub mod metadata;
 
 pub use backend::{BackendRef, StorageBackend};
+pub use backup::{restore_index, BackupOutcome, BackupStatus, RestoreOutcome, Snapshot};
 pub use codec::ChunkCodec;
-pub use engine::{Engine, EngineOptions, VerifyReport};
+pub use engine::{ChunkMap, Engine, EngineOptions, PutStats, Upload, VerifyReport};
 pub use error::{Error, Result};
-pub use metadata::{normalize_path, ChunkEntry, FileEntry, MetadataStore, Stats};
+pub use lock::RepoLock;
+pub use metadata::{
+    file_name, normalize_path, parent_of, ChunkEntry, DirEntry, FileEntry, MetadataStore, Node, PendingUpload, Stats,
+};

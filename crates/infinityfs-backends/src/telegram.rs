@@ -162,6 +162,32 @@ impl StorageBackend for TelegramBackend {
         Ok(msg.id().to_string())
     }
 
+    async fn find_named(&self, name: &str) -> Result<Option<BackendRef>> {
+        let caption = format!("#infinityfs {name}");
+        let matches = |m: &grammers_client::message::Message| m.text() == caption && m.media().is_some();
+
+        // 1) Busca do servidor (rápida, mas aproximada): conferimos o texto exato.
+        let mut search = self.client.search_messages(self.peer()?).query(&caption);
+        for _ in 0..100 {
+            match search.next().await.map_err(backend_err)? {
+                Some(m) if matches(&m) => return Ok(Some(m.id().to_string())),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        // 2) Plano B: o índice de busca pode atrasar; varre as mensagens mais recentes
+        //    (o manifesto é reescrito a cada backup, então é sempre recente).
+        let mut recent = self.client.iter_messages(self.peer()?);
+        for _ in 0..2000 {
+            match recent.next().await.map_err(backend_err)? {
+                Some(m) if matches(&m) => return Ok(Some(m.id().to_string())),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        Ok(None)
+    }
+
     async fn get(&self, reference: &BackendRef) -> Result<Vec<u8>> {
         let id = parse_ref(reference)?;
         let msg = self

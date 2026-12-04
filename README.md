@@ -3,9 +3,10 @@
 Sistema de arquivos virtual, **criptografado** e **independente de provedor**, escrito em Rust.
 O Telegram é um dos backends de armazenamento — não o único.
 
-> **Status: v0.1 (Storage Engine).** Já funciona pela linha de comando: envio, download,
-> deduplicação, criptografia, verificação de integridade e coleta de lixo.
-> A unidade virtual no Windows (WinFsp) é a próxima etapa (v0.2).
+> **Status: v0.3 (Secure Storage).** Linha de comando completa (envio, download,
+> deduplicação, criptografia, verificação, coleta de lixo), montagem como unidade do
+> Windows via [WinFsp](https://winfsp.dev) e **backup cifrado do índice no backend**:
+> com o backend e a senha você reconstrói tudo, mesmo perdendo o computador.
 
 ## Por que não usar só um "HD ilimitado no Telegram"?
 
@@ -21,28 +22,64 @@ O Telegram é um dos backends de armazenamento — não o único.
 ```
 arquivo ──► blocos de N MiB ──► SHA-256 (deduplicação) ──► zstd ──► AES-256-GCM ──► backend
                                      │                                                (Telegram, disco local, …)
-                                     └──► índice SQLite local (arquivos → blocos)
+                                     └──► índice SQLite local (pastas, arquivos → blocos)
 ```
 
 Formato de cada bloco no backend: `"IFS1" | flags | nonce(12) | ciphertext+tag`. O AAD do GCM é o
 identificador remoto do bloco.
 
+### Como a unidade virtual grava arquivos
+
+Blocos no backend são imutáveis e o envio é lento, então a unidade usa *write-back*:
+
+1. Na primeira escrita, o arquivo é copiado para um **arquivo de preparo local** (`<repo>\staging`).
+   Leituras e escritas passam a usar essa cópia, com velocidade de disco local.
+2. Ao **fechar** o arquivo, a cópia vira um *snapshot* e entra na **fila de envio** (registrada no
+   SQLite). Ele já aparece no Explorer com o tamanho certo.
+3. Uma tarefa em segundo plano cifra e envia os blocos; só depois o snapshot é apagado.
+   Se o programa cair, a fila é **retomada** na próxima montagem.
+
+Leituras de arquivos remotos baixam só os blocos necessários, com um cache LRU em memória.
+
+### Backup do índice e recuperação de desastre
+
+Sem o índice, os blocos no backend são só ruído cifrado. Por isso o índice também vai para o backend:
+
+- Depois de cada comando que altera o índice (e a cada 5 minutos com a unidade montada), um
+  **snapshot cifrado** do SQLite é enviado, dividido em partes como qualquer arquivo. Se nada mudou,
+  nada é enviado.
+- Um único objeto nomeado, o **manifesto** (`ifsmanifest`), aponta para os **3 snapshots mais
+  recentes**. Ele começa com um cabeçalho em texto claro contendo só o necessário para derivar a
+  chave (sal do scrypt, verificador da senha, parâmetros); a lista de snapshots é cifrada.
+- `infinityfs restore` acha o manifesto, confere a senha, baixa o snapshot mais recente íntegro
+  (ou o anterior, se ele estiver corrompido) e recria o `index.db`.
+
+O backend nunca vê nomes de arquivos: o snapshot é cifrado como qualquer outro dado.
+
 ## Organização
 
 | Crate | Conteúdo |
 | --- | --- |
-| `infinityfs-core` | Motor: codec (zstd + AES-GCM), chaves (scrypt), índice SQLite, deduplicação, verificação, GC |
+| `infinityfs-core` | Motor: codec (zstd + AES-GCM), chaves (scrypt), índice SQLite com pastas, deduplicação, cache, verificação, GC, lock do repositório |
 | `infinityfs-backends` | `LocalBackend` (pasta/HD externo/NAS) e `TelegramBackend` (MTProto via [grammers]) |
+| `infinityfs-vfs` | Sistema de arquivos virtual: camada portátil (`Vfs`, testável sem WinFsp) + adaptador WinFsp |
 | `infinityfs-cli` | Binário `infinityfs` |
 
 ## Compilando
 
+Requisitos: Rust 1.89+, Visual Studio Build Tools (C++) e **libclang**, usada para gerar as
+ligações com o WinFsp. O Build Tools já traz a libclang; basta apontar para ela:
+
 ```powershell
+$env:LIBCLANG_PATH = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
 cargo build --release
 ```
 
-O binário fica em `target\release\infinityfs.exe`. Para compilar sem o Telegram:
-`cargo build --release --no-default-features -p infinityfs-cli`.
+O binário fica em `target\release\infinityfs.exe`. Ele abre normalmente sem o WinFsp instalado
+(a DLL é carregada sob demanda); só o comando `mount` exige o WinFsp.
+
+Para compilar sem a unidade virtual (dispensa a libclang) ou sem o Telegram, escolha as *features*:
+`cargo build --release -p infinityfs-cli --no-default-features --features telegram`.
 
 ## Uso
 
@@ -72,6 +109,38 @@ infinityfs put .\Projetos --dest /projetos
 
 `--target me` usa as *Mensagens Salvas*; um canal privado mantém os blocos fora do seu chat pessoal.
 
+### Unidade virtual no Windows
+
+1. Instale o WinFsp: <https://winfsp.dev/rel/> (ou `winget install WinFsp.WinFsp`).
+2. Monte:
+
+```powershell
+infinityfs mount T:
+```
+
+A unidade `T:` aparece no Explorer com 1 PB de capacidade anunciada. Copie, abra, edite, renomeie
+e apague arquivos normalmente. **Ctrl+C** desmonta e espera os envios pendentes terminarem.
+
+Enquanto a unidade está montada, o repositório fica travado para os comandos que alteram o índice
+(`put`, `rm`, `mv`, `mkdir`, `gc`, `backup`, `restore`); `ls`, `get`, `info` e `verify` continuam funcionando.
+
+### Recuperando em outro computador
+
+Só é preciso o backend e a senha:
+
+```powershell
+# Backend local (ex.: HD externo que agora aparece como E:)
+infinityfs restore --backend local --path E:\InfinityBlocks
+
+# Telegram: o primeiro comando salva a configuração; faça login e repita
+infinityfs restore --backend telegram --api-id 123456 --target me
+infinityfs login --phone +5561999999999
+infinityfs restore
+```
+
+Alterações feitas depois do último backup não estarão no índice restaurado (os blocos delas ficam
+órfãos no backend e o `gc` os remove). Rode `infinityfs verify` depois de restaurar.
+
 ### Comandos
 
 | Comando | O que faz |
@@ -82,10 +151,16 @@ infinityfs put .\Projetos --dest /projetos
 | `get <caminho> [destino]` | Baixa arquivo ou pasta, conferindo o hash |
 | `ls [prefixo] [-l]` | Lista arquivos |
 | `mv <origem> <destino>` | Renomeia/move (só metadados) |
+| `mkdir <caminho>` | Cria uma pasta |
 | `rm <caminhos…>` | Remove do índice |
 | `gc` | Apaga do backend os blocos que nenhum arquivo usa mais |
 | `verify [prefixo]` | Baixa e confere todos os blocos |
 | `info` | Estatísticas e economia por deduplicação/compressão |
+| `mount [T:] [--label] [--cache-mib]` | Monta como unidade do Windows (WinFsp) |
+| `backup [--force]` | Envia o backup cifrado do índice (automático após alterações) |
+| `restore [--backend …] [--force]` | Reconstrói o índice a partir do backend |
+
+A opção global `--no-backup` desliga o backup automático num comando.
 
 Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPDATA%\InfinityFS\default`),
 `INFINITYFS_PASSPHRASE` (evita o prompt de senha — cuidado em máquinas compartilhadas),
@@ -94,10 +169,16 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 ## ⚠️ Cuidados
 
 - **Sem a senha não há recuperação.** Não existe "esqueci minha senha".
-- **O índice (`index.db`) é local na v0.1.** Se você perdê-lo, os blocos no backend ficam inacessíveis.
-  Faça backup da pasta do repositório. (Backup cifrado do índice no próprio backend está planejado para a v0.3.)
+- **O índice é recuperável a partir do backend até o último backup.** Confira com `infinityfs info`
+  quando foi o último. Arquivos ainda na fila de envio da unidade virtual ficam só no disco local
+  (`staging`) até serem enviados.
+- O cabeçalho do manifesto expõe ao provedor o sal do scrypt e os parâmetros do repositório (não são
+  segredos) e o tamanho aproximado do índice.
 - **`telegram.session` dá acesso total à sua conta do Telegram.** Proteja essa pasta.
-- O índice local guarda nomes e tamanhos de arquivos **em texto claro**; só os blocos no backend são cifrados.
+- O índice local e a pasta `staging` (arquivos em edição ou aguardando envio) ficam **em texto claro**
+  no seu disco; só os blocos no backend são cifrados. Use BitLocker se o computador for compartilhado.
+- Na unidade virtual, permissões NTFS, atributos e datas definidos manualmente não são guardados.
+- Editar um arquivo grande pela unidade exige espaço livre local equivalente até ele ser enviado.
 - O Telegram não oferece SLA nem garantia de durabilidade, e contas podem sofrer limites ou bloqueios.
   **Não use como cópia única de nada importante.**
 - O uso deve respeitar os [Termos de Serviço](https://telegram.org/tos) e os termos da API do Telegram.
@@ -107,9 +188,9 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 | Versão | Entrega | Status |
 | --- | --- | --- |
 | v0.1 | Storage Engine — blocos, criptografia, deduplicação, SQLite, CLI, backends local e Telegram | ✅ |
-| v0.2 | Unidade virtual no Windows (WinFsp) e FUSE no Linux | ⏳ |
-| v0.3 | Backup cifrado do índice no backend e reconstrução a partir dele | |
-| v0.4 | Cache LRU local, leitura parcial (streaming) | |
+| v0.2 | Unidade virtual no Windows (WinFsp), pastas, leitura parcial com cache em memória, envio em segundo plano | ✅ |
+| v0.3 | Backup cifrado do índice no backend (automático, 3 snapshots) e reconstrução a partir dele | ✅ |
+| v0.4 | Cache em disco, pré-busca para streaming, FUSE no Linux | |
 | v0.5 | Interface gráfica (Tauri + React) e monitor de transferências | |
 | v1.0 | Múltiplos backends (S3, WebDAV), sincronização e versionamento | |
 
@@ -118,6 +199,8 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 ```powershell
 cargo test --workspace
 ```
+
+A lógica da unidade virtual (`infinityfs-vfs/tests`) é testada sem o WinFsp.
 
 ## Licença
 

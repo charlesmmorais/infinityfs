@@ -28,6 +28,9 @@ impl StorageBackend for MemBackend {
         self.objects.lock().unwrap().remove(r);
         Ok(())
     }
+    async fn find_named(&self, name: &str) -> Result<Option<BackendRef>> {
+        Ok(self.objects.lock().unwrap().contains_key(name).then(|| name.to_owned()))
+    }
 }
 
 const PASS: &str = "correct horse battery staple";
@@ -51,7 +54,7 @@ fn pseudo_random(len: usize, seed: u64) -> Vec<u8> {
 #[tokio::test]
 async fn roundtrip_multi_chunk() {
     let be = MemBackend::default();
-    let mut e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(1000)).unwrap();
+    let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(1000)).unwrap();
 
     for (len, path) in [(0usize, "/empty"), (999, "/a"), (1000, "/b"), (1001, "/c"), (10_500, "/dir/d")] {
         let data = pseudo_random(len, len as u64 + 1);
@@ -67,7 +70,7 @@ async fn roundtrip_multi_chunk() {
 #[tokio::test]
 async fn deduplicates_identical_chunks() {
     let be = MemBackend::default();
-    let mut e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(100)).unwrap();
+    let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(100)).unwrap();
     let block = pseudo_random(100, 42);
     let data = [block.clone(), block.clone(), block.clone()].concat();
 
@@ -82,7 +85,7 @@ async fn deduplicates_identical_chunks() {
 #[tokio::test]
 async fn gc_removes_only_unreferenced() {
     let be = MemBackend::default();
-    let mut e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), None, opts(100)).unwrap();
+    let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), None, opts(100)).unwrap();
     let shared = pseudo_random(100, 1);
     let only_a = pseudo_random(100, 2);
     e.put_bytes(&[shared.clone(), only_a].concat(), "/a").await.unwrap();
@@ -99,7 +102,7 @@ async fn gc_removes_only_unreferenced() {
 #[tokio::test]
 async fn overwrite_releases_old_chunks() {
     let be = MemBackend::default();
-    let mut e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(100)).unwrap();
+    let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(100)).unwrap();
     e.put_bytes(&pseudo_random(300, 1), "/f").await.unwrap();
     let v2 = pseudo_random(150, 2);
     e.put_bytes(&v2, "/f").await.unwrap();
@@ -111,7 +114,7 @@ async fn overwrite_releases_old_chunks() {
 #[tokio::test]
 async fn backend_never_sees_plaintext_or_hashes() {
     let be = MemBackend::default();
-    let mut e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(4096)).unwrap();
+    let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(4096)).unwrap();
     let secret = b"TOP-SECRET-CONTENT ".repeat(50);
     e.put_bytes(&secret, "/s").await.unwrap();
     let plain_hash = infinityfs_core::codec::sha256_hex(&secret);
@@ -124,7 +127,7 @@ async fn backend_never_sees_plaintext_or_hashes() {
 #[tokio::test]
 async fn tampering_is_detected() {
     let be = MemBackend::default();
-    let mut e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(100)).unwrap();
+    let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(100)).unwrap();
     e.put_bytes(&pseudo_random(250, 9), "/t").await.unwrap();
     for blob in be.objects.lock().unwrap().values_mut() {
         let i = blob.len() / 2;
@@ -142,7 +145,7 @@ async fn reopen_requires_correct_passphrase() {
     let db = dir.path().join("index.db");
     let be = MemBackend::default();
     {
-        let mut e = Engine::init(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), Some(PASS), opts(64)).unwrap();
+        let e = Engine::init(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), Some(PASS), opts(64)).unwrap();
         e.put_bytes(b"persisted across sessions", "/p").await.unwrap();
     }
     assert!(matches!(
@@ -161,4 +164,133 @@ async fn init_twice_fails_and_chunk_size_validated() {
     Engine::init(MetadataStore::open(&db).unwrap(), Box::new(MemBackend::default()), None, opts(64)).unwrap();
     assert!(Engine::init(MetadataStore::open(&db).unwrap(), Box::new(MemBackend::default()), None, opts(64)).is_err());
     assert!(Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(MemBackend::default()), None, opts(0)).is_err());
+}
+
+// ---- backup do índice (v0.3) ---------------------------------------------------
+
+mod backup {
+    use super::*;
+    use infinityfs_core::{restore_index, BackupOutcome};
+
+    impl MemBackend {
+        fn keys(&self) -> Vec<String> {
+            self.objects.lock().unwrap().keys().cloned().collect()
+        }
+    }
+
+    fn init_repo(dir: &std::path::Path, be: &MemBackend, chunk: usize) -> Engine {
+        Engine::init(MetadataStore::open(&dir.join("index.db")).unwrap(), Box::new(be.clone()), Some(PASS), opts(chunk)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn backup_skips_when_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let be = MemBackend::default();
+        let e = init_repo(dir.path(), &be, 4096);
+        e.put_bytes(b"conteudo", "/a.txt").await.unwrap();
+        assert!(matches!(e.backup_index(false).await.unwrap(), BackupOutcome::Uploaded(_)));
+        assert!(matches!(e.backup_index(false).await.unwrap(), BackupOutcome::Unchanged));
+        assert!(matches!(e.backup_index(true).await.unwrap(), BackupOutcome::Uploaded(_)));
+        e.put_bytes(b"mais", "/b.txt").await.unwrap();
+        assert!(matches!(e.backup_index(false).await.unwrap(), BackupOutcome::Uploaded(_)));
+        assert_eq!(e.backup_status().unwrap().unwrap().snapshots.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn restore_rebuilds_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let be = MemBackend::default();
+        let big = pseudo_random(10_000, 5);
+        {
+            let e = init_repo(dir.path(), &be, 1000); // índice em várias partes
+            e.put_bytes(&big, "/docs/big.bin").await.unwrap();
+            e.meta().mkdir("/vazia").unwrap();
+            e.backup_index(false).await.unwrap();
+        }
+        // "Perde" o computador: só sobra o backend.
+        let dest = dir.path().join("restored.db");
+        assert!(matches!(restore_index(&be, Some("errada"), &dest).await, Err(Error::WrongPassphrase)));
+        let out = restore_index(&be, Some(PASS), &dest).await.unwrap();
+        assert!(out.skipped.is_empty());
+
+        let e = Engine::open(MetadataStore::open(&dest).unwrap(), Box::new(be.clone()), Some(PASS)).unwrap();
+        assert_eq!(e.get_bytes("/docs/big.bin").await.unwrap(), big);
+        assert!(e.meta().lookup("/vazia").unwrap().unwrap().is_dir());
+        assert!(e.verify("/").await.unwrap().ok());
+        // O backup continua a mesma sequência: nada mudou desde o snapshot restaurado.
+        assert!(matches!(e.backup_index(false).await.unwrap(), BackupOutcome::Unchanged));
+    }
+
+    #[tokio::test]
+    async fn retention_deletes_old_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let be = MemBackend::default();
+        let e = init_repo(dir.path(), &be, 4096);
+        for i in 0..6u8 {
+            e.put_bytes(&[i; 10], &format!("/f{i}")).await.unwrap();
+            e.backup_index(false).await.unwrap();
+        }
+        let snaps = e.backup_status().unwrap().unwrap().snapshots;
+        assert_eq!(snaps.len(), 3);
+        // Cada snapshot tem várias partes; contamos os ids distintos que restaram.
+        let mut ids: Vec<String> = be
+            .keys()
+            .into_iter()
+            .filter_map(|k| k.strip_prefix("ifsindex").and_then(|r| r.rsplit_once('p')).map(|(id, _)| id.to_owned()))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        let mut expected: Vec<String> = snaps.iter().map(|s| s.id.clone()).collect();
+        expected.sort();
+        assert_eq!(ids, expected, "partes de snapshots antigos deveriam ter sido apagadas");
+    }
+
+    #[tokio::test]
+    async fn restore_falls_back_to_previous_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let be = MemBackend::default();
+        let e = init_repo(dir.path(), &be, 4096);
+        e.put_bytes(b"v1", "/a").await.unwrap();
+        e.backup_index(false).await.unwrap();
+        e.put_bytes(b"v2", "/b").await.unwrap();
+        let BackupOutcome::Uploaded(latest) = e.backup_index(false).await.unwrap() else { panic!() };
+        drop(e);
+        // Corrompe o snapshot mais recente.
+        be.objects.lock().unwrap().get_mut(&latest.parts[0]).unwrap()[10] ^= 0xff;
+
+        let dest = dir.path().join("restored.db");
+        let out = restore_index(&be, Some(PASS), &dest).await.unwrap();
+        assert_eq!(out.skipped.len(), 1);
+        let e = Engine::open(MetadataStore::open(&dest).unwrap(), Box::new(be), Some(PASS)).unwrap();
+        assert_eq!(e.get_bytes("/a").await.unwrap(), b"v1");
+        assert!(e.meta().get_file("/b").unwrap().is_none()); // só existia no snapshot corrompido
+    }
+
+    #[tokio::test]
+    async fn gc_keeps_index_backups_and_missing_backup_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let be = MemBackend::default();
+        assert!(matches!(restore_index(&be, Some(PASS), &dir.path().join("x.db")).await, Err(Error::NotFound(_))));
+
+        let e = init_repo(dir.path(), &be, 4096);
+        e.put_bytes(b"temp", "/t").await.unwrap();
+        e.backup_index(false).await.unwrap();
+        e.delete("/t").unwrap();
+        e.gc().await.unwrap();
+        let keys = be.keys();
+        assert!(keys.iter().any(|k| k.starts_with("ifsindex")));
+        assert!(keys.iter().any(|k| k == "ifsmanifest"));
+    }
+
+    #[tokio::test]
+    async fn backend_sees_no_file_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let be = MemBackend::default();
+        let e = init_repo(dir.path(), &be, 4096);
+        e.put_bytes(b"x", "/Relatorio-Secreto-2026.pdf").await.unwrap();
+        e.backup_index(false).await.unwrap();
+        for blob in be.objects.lock().unwrap().values() {
+            assert!(!blob.windows(16).any(|w| w == b"Relatorio-Secret"));
+        }
+    }
 }

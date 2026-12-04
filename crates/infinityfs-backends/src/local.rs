@@ -56,6 +56,11 @@ impl StorageBackend for LocalBackend {
         })
     }
 
+    async fn find_named(&self, name: &str) -> Result<Option<BackendRef>> {
+        // Aqui o nome é a própria referência; um novo `put` sobrescreve o anterior.
+        Ok(tokio::fs::try_exists(self.path_for(name)?).await?.then(|| name.to_owned()))
+    }
+
     async fn delete(&self, reference: &BackendRef) -> Result<()> {
         match tokio::fs::remove_file(self.path_for(reference)?).await {
             Ok(()) => Ok(()),

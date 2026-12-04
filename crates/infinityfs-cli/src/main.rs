@@ -1,4 +1,4 @@
-//! `infinityfs` — linha de comando do InfinityFS (v0.1: motor de armazenamento).
+//! `infinityfs` — linha de comando do InfinityFS.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use infinityfs_backends::LocalBackend;
 use infinityfs_core::engine::DEFAULT_CHUNK_SIZE;
-use infinityfs_core::{normalize_path, Engine, EngineOptions, MetadataStore, StorageBackend};
+use infinityfs_core::{
+    normalize_path, restore_index, BackupOutcome, Engine, EngineOptions, Error as CoreError, MetadataStore, RepoLock,
+    StorageBackend,
+};
 
 const DB_FILE: &str = "index.db";
 const SESSION_FILE: &str = "telegram.session";
@@ -18,6 +21,10 @@ struct Cli {
     /// Pasta do repositório (índice SQLite, sessão do Telegram).
     #[arg(long, global = true, env = "INFINITYFS_REPO")]
     repo: Option<PathBuf>,
+
+    /// Não enviar o backup do índice ao backend após alterações.
+    #[arg(long, global = true)]
+    no_backup: bool,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -104,6 +111,45 @@ enum Cmd {
     },
     /// Apaga do backend os blocos que não são mais usados.
     Gc,
+    /// Cria uma pasta virtual.
+    Mkdir { vpath: String },
+    /// Envia ao backend um backup cifrado do índice (feito automaticamente após alterações).
+    Backup {
+        /// Envia mesmo que nada tenha mudado.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Reconstrói o índice a partir do backup no backend (só precisa do backend e da senha).
+    Restore {
+        /// Backend onde estão os dados. Pode ser omitido ao repetir o comando após o `login`.
+        #[arg(long, value_enum)]
+        backend: Option<BackendKind>,
+        /// [local] Pasta onde estão os blocos.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// [telegram] api_id obtido em https://my.telegram.org.
+        #[arg(long, env = "TG_API_ID")]
+        api_id: Option<i32>,
+        /// [telegram] Destino: "me" (Mensagens Salvas) ou "@canal".
+        #[arg(long, default_value = "me")]
+        target: String,
+        /// Substitui um índice existente (o atual é renomeado para index.db.bak-<data>).
+        #[arg(long)]
+        force: bool,
+    },
+    /// Monta o repositório como uma unidade do Windows (requer WinFsp).
+    #[cfg(all(windows, feature = "mount"))]
+    Mount {
+        /// Letra da unidade (ex.: T:) ou pasta vazia inexistente.
+        #[arg(default_value = "T:")]
+        mount_point: String,
+        /// Nome exibido no Explorer.
+        #[arg(long, default_value = "InfinityFS")]
+        label: String,
+        /// Cache de blocos em memória, em MiB.
+        #[arg(long, default_value_t = 256)]
+        cache_mib: usize,
+    },
 }
 
 #[tokio::main]
@@ -116,6 +162,7 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     let repo = cli.repo.unwrap_or_else(default_repo);
+    let backup = !cli.no_backup;
     match cli.cmd {
         Cmd::Init { backend, path, api_id, target, chunk_mib, compression, no_encryption } => {
             std::fs::create_dir_all(&repo)?;
@@ -123,24 +170,8 @@ async fn run(cli: Cli) -> Result<()> {
             if meta.get_meta_str("format_version")?.is_some() {
                 bail!("já existe um repositório em {}", repo.display());
             }
-            let backend: Box<dyn StorageBackend> = match backend {
-                BackendKind::Local => {
-                    let path = path.ok_or_else(|| anyhow!("--path é obrigatório para o backend local"))?;
-                    let path = std::path::absolute(&path)?;
-                    meta.set_meta("local.path", path.to_string_lossy().as_bytes())?;
-                    Box::new(LocalBackend::new(path)?)
-                }
-                #[cfg(feature = "telegram")]
-                BackendKind::Telegram => {
-                    use infinityfs_backends::{TelegramBackend, TelegramTarget};
-                    let api_id = api_id.ok_or_else(|| anyhow!("--api-id (ou TG_API_ID) é obrigatório"))?;
-                    let target = TelegramTarget::parse(&target);
-                    meta.set_meta("telegram.api_id", api_id.to_string())?;
-                    meta.set_meta("telegram.target", target.as_config())?;
-                    Box::new(TelegramBackend::connect(&repo.join(SESSION_FILE), api_id, target).await?)
-                }
-            };
-            let _ = (&api_id, &target); // usados só com o backend telegram
+            write_backend_config(&meta, backend, path, api_id, &target)?;
+            let backend = backend_from_meta(&repo, &meta, false).await?;
 
             let passphrase = if no_encryption {
                 eprintln!("aviso: repositório SEM criptografia — o provedor poderá ler seus arquivos.");
@@ -189,7 +220,8 @@ async fn run(cli: Cli) -> Result<()> {
         }
 
         Cmd::Put { sources, dest } => {
-            let mut engine = open_engine(&repo).await?;
+            let _lock = RepoLock::acquire(&repo)?;
+            let engine = open_engine(&repo).await?;
             let dest = normalize_path(&dest)?;
             for src in sources {
                 let files = collect_files(&src)?;
@@ -215,6 +247,7 @@ async fn run(cli: Cli) -> Result<()> {
                     );
                 }
             }
+            auto_backup(&engine, backup).await;
         }
 
         Cmd::Get { vpath, local } => {
@@ -260,21 +293,25 @@ async fn run(cli: Cli) -> Result<()> {
         }
 
         Cmd::Rm { vpaths } => {
-            let mut meta = open_meta(&repo)?;
+            let _lock = RepoLock::acquire(&repo)?;
+            let engine = open_engine(&repo).await?;
             for v in vpaths {
-                if meta.delete_file(&v)? {
+                if engine.meta().delete_file(&v)? {
                     println!("removido: {}", normalize_path(&v)?);
                 } else {
                     eprintln!("não encontrado: {v}");
                 }
             }
             println!("Rode `infinityfs gc` para liberar os blocos no backend.");
+            auto_backup(&engine, backup).await;
         }
 
         Cmd::Mv { src, dst } => {
-            let mut meta = open_meta(&repo)?;
-            meta.move_file(&src, &dst)?;
+            let _lock = RepoLock::acquire(&repo)?;
+            let engine = open_engine(&repo).await?;
+            engine.meta().move_file(&src, &dst)?;
             println!("{} -> {}", normalize_path(&src)?, normalize_path(&dst)?);
+            auto_backup(&engine, backup).await;
         }
 
         Cmd::Info => {
@@ -296,6 +333,13 @@ async fn run(cli: Cli) -> Result<()> {
             if s.logical_bytes > 0 {
                 println!("Economia:       {:.1}%", 100.0 * (1.0 - s.stored_bytes as f64 / s.logical_bytes as f64));
             }
+            match meta.get_meta_str("backup.last_created")? {
+                Some(ts) => {
+                    let n = meta.get_meta_str("backup.manifest")?.unwrap_or_default().lines().filter(|l| l.starts_with("snapshot\t")).count();
+                    println!("Backup índice:  {} UTC ({n} snapshot(s) guardado(s) no backend)", fmt_time(ts.parse().unwrap_or(0)));
+                }
+                None => println!("Backup índice:  nenhum — rode `infinityfs backup`"),
+            }
         }
 
         Cmd::Verify { prefix } => {
@@ -312,11 +356,122 @@ async fn run(cli: Cli) -> Result<()> {
         }
 
         Cmd::Gc => {
-            let mut engine = open_engine(&repo).await?;
+            let _lock = RepoLock::acquire(&repo)?;
+            let engine = open_engine(&repo).await?;
             let (n, bytes) = engine.gc().await?;
             println!("{n} bloco(s) removido(s), {} liberados no backend", human(bytes));
+            auto_backup(&engine, backup).await;
+        }
+
+        Cmd::Mkdir { vpath } => {
+            let _lock = RepoLock::acquire(&repo)?;
+            let engine = open_engine(&repo).await?;
+            let d = engine.meta().mkdir(&vpath)?;
+            println!("pasta criada: {}", d.path);
+            auto_backup(&engine, backup).await;
+        }
+
+        Cmd::Backup { force } => {
+            let _lock = RepoLock::acquire(&repo)?;
+            let engine = open_engine(&repo).await?;
+            match engine.backup_index(force).await? {
+                BackupOutcome::Unchanged => println!("O índice não mudou desde o último backup (use --force para enviar mesmo assim)."),
+                BackupOutcome::Uploaded(s) => {
+                    println!("Backup do índice enviado: snapshot {} ({}, {} parte(s)).", s.id, human(s.size), s.parts.len())
+                }
+            }
+            if let Some(st) = engine.backup_status()? {
+                println!("{} snapshot(s) guardado(s) no backend:", st.snapshots.len());
+                for s in &st.snapshots {
+                    println!("  {}  {} UTC  {}", s.id, fmt_time(s.created), human(s.size));
+                }
+            }
+        }
+
+        Cmd::Restore { backend, path, api_id, target, force } => {
+            restore(&repo, backend, path, api_id, &target, force).await?;
+        }
+
+        #[cfg(all(windows, feature = "mount"))]
+        Cmd::Mount { mount_point, label, cache_mib } => {
+            mount(&repo, mount_point, label, cache_mib, backup).await?;
         }
     }
+    Ok(())
+}
+
+// ---- unidade virtual ---------------------------------------------------------
+
+#[cfg(all(windows, feature = "mount"))]
+async fn mount(repo: &Path, mount_point: String, label: String, cache_mib: usize, backup: bool) -> Result<()> {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use infinityfs_vfs::winfsp_fs::{self, MountOptions};
+    use infinityfs_vfs::{staging_dir, Vfs, DEFAULT_CAPACITY};
+
+    let _lock = RepoLock::acquire(repo)?;
+    let engine = Arc::new(open_engine(repo).await?.with_cache_bytes(cache_mib * 1024 * 1024));
+    let backend = engine.backend_name().to_owned();
+    let vfs = Vfs::new(engine, tokio::runtime::Handle::current(), staging_dir(repo), DEFAULT_CAPACITY)?;
+    let resumed = vfs.pending_uploads();
+    if resumed > 0 {
+        println!("Retomando {resumed} envio(s) pendente(s) da última sessão.");
+    }
+
+    // O WinFsp cria as próprias threads; a montagem em si é síncrona.
+    let opts = MountOptions { mount_point: mount_point.clone(), label };
+    let mounted = tokio::task::block_in_place(|| winfsp_fs::mount(Arc::clone(&vfs), &opts)).map_err(|e| anyhow!(e))?;
+    println!("InfinityFS montado em {mount_point} (backend: {backend}). Pressione Ctrl+C para desmontar.");
+    println!("Arquivos gravados aparecem na hora e são enviados em segundo plano ao serem fechados.");
+
+    // Mostra a fila de envio enquanto a unidade está montada e, com a fila
+    // vazia, faz backup do índice a cada 5 minutos (só envia se algo mudou).
+    let progress = {
+        let vfs = Arc::clone(&vfs);
+        tokio::spawn(async move {
+            let mut last = usize::MAX;
+            let mut since_backup = Duration::ZERO;
+            loop {
+                if backup && since_backup >= Duration::from_secs(300) && vfs.pending_uploads() == 0 {
+                    since_backup = Duration::ZERO;
+                    auto_backup(vfs.engine(), true).await;
+                }
+                since_backup += Duration::from_secs(2);
+                let n = vfs.pending_uploads();
+                if n != last {
+                    if n == 0 && last != usize::MAX {
+                        println!("Todos os envios concluídos.");
+                    } else if n > 0 {
+                        println!("{n} arquivo(s) aguardando envio…");
+                    }
+                    last = n;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        })
+    };
+
+    tokio::signal::ctrl_c().await?;
+    progress.abort();
+    println!("Desmontando {mount_point}…");
+    tokio::task::block_in_place(|| mounted.unmount());
+
+    // Espera os envios: os dados já estão seguros no disco local (staging) e
+    // seriam retomados na próxima montagem, mas é melhor terminar agora.
+    loop {
+        let n = vfs.pending_uploads();
+        if n == 0 {
+            break;
+        }
+        println!("Aguardando {n} envio(s)… (Ctrl+C de novo para sair; eles serão retomados na próxima montagem)");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
+    }
+    auto_backup(vfs.engine(), backup).await;
+    println!("Desmontado.");
     Ok(())
 }
 
@@ -341,24 +496,150 @@ fn open_meta(repo: &Path) -> Result<MetadataStore> {
 
 async fn open_engine(repo: &Path) -> Result<Engine> {
     let meta = open_meta(repo)?;
-    let backend: Box<dyn StorageBackend> = match meta.get_meta_str("backend")?.as_deref() {
+    let backend = backend_from_meta(repo, &meta, true).await?;
+    let passphrase = if Engine::is_encrypted(&meta)? { Some(read_passphrase()?) } else { None };
+    Ok(Engine::open(meta, backend, passphrase.as_deref())?)
+}
+
+/// Grava no índice a configuração do backend escolhido (específica desta máquina).
+fn write_backend_config(meta: &MetadataStore, kind: BackendKind, path: Option<PathBuf>, api_id: Option<i32>, target: &str) -> Result<()> {
+    let _ = (&api_id, target); // usados só com o backend telegram
+    match kind {
+        BackendKind::Local => {
+            let path = path.ok_or_else(|| anyhow!("--path é obrigatório para o backend local"))?;
+            let path = std::path::absolute(&path)?;
+            meta.set_meta("backend", "local")?;
+            meta.set_meta("local.path", path.to_string_lossy().as_bytes())?;
+        }
+        #[cfg(feature = "telegram")]
+        BackendKind::Telegram => {
+            let api_id = api_id.ok_or_else(|| anyhow!("--api-id (ou TG_API_ID) é obrigatório"))?;
+            meta.set_meta("backend", "telegram")?;
+            meta.set_meta("telegram.api_id", api_id.to_string())?;
+            meta.set_meta("telegram.target", infinityfs_backends::TelegramTarget::parse(target).as_config())?;
+        }
+    }
+    Ok(())
+}
+
+/// Chaves de configuração que pertencem à máquina, não ao repositório.
+const MACHINE_KEYS: [&str; 4] = ["backend", "local.path", "telegram.api_id", "telegram.target"];
+
+/// Constrói o backend descrito no índice. Com `connect`, o Telegram precisa
+/// estar logado e o chat de destino é resolvido.
+async fn backend_from_meta(repo: &Path, meta: &MetadataStore, connect: bool) -> Result<Box<dyn StorageBackend>> {
+    let _ = (repo, connect);
+    Ok(match meta.get_meta_str("backend")?.as_deref() {
         Some("local") => {
             let path = meta.get_meta_str("local.path")?.ok_or_else(|| anyhow!("local.path ausente"))?;
             Box::new(LocalBackend::new(path)?)
         }
         #[cfg(feature = "telegram")]
         Some("telegram") => {
-            let mut tg = connect_telegram(repo, &meta).await?;
-            if !tg.is_authorized().await? {
-                bail!("sessão do Telegram não autorizada — rode `infinityfs login`");
+            let mut tg = connect_telegram(repo, meta).await?;
+            if connect {
+                if !tg.is_authorized().await? {
+                    bail!("sessão do Telegram não autorizada — rode `infinityfs login --phone +55...`");
+                }
+                tg.resolve_target().await?;
             }
-            tg.resolve_target().await?;
             Box::new(tg)
         }
         other => bail!("backend não suportado nesta compilação: {other:?}"),
+    })
+}
+
+/// Backup automático do índice após alterações. Falhas viram aviso: os dados
+/// já estão gravados; o backup pode ser refeito depois.
+async fn auto_backup(engine: &Engine, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    match engine.backup_index(false).await {
+        Ok(BackupOutcome::Uploaded(s)) => println!("Backup do índice enviado ao backend ({}).", human(s.size)),
+        Ok(BackupOutcome::Unchanged) => {}
+        Err(e) => eprintln!("aviso: falha no backup do índice ({e}). Rode `infinityfs backup` mais tarde."),
+    }
+}
+
+// ---- restauração ------------------------------------------------------------
+
+async fn restore(
+    repo: &Path,
+    kind: Option<BackendKind>,
+    path: Option<PathBuf>,
+    api_id: Option<i32>,
+    target: &str,
+    force: bool,
+) -> Result<()> {
+    std::fs::create_dir_all(repo)?;
+    let _lock = RepoLock::acquire(repo)?;
+    let db = repo.join(DB_FILE);
+
+    // Um índice completo existente só é substituído com --force (e é guardado).
+    if db.exists() && MetadataStore::open(&db)?.get_meta_str("format_version")?.is_some() {
+        if !force {
+            bail!("já existe um índice em {} — use --force para substituí-lo (o atual será guardado)", db.display());
+        }
+        let suffix = format!("bak-{}", infinityfs_core::metadata::now());
+        for ext in ["", "-wal", "-shm"] {
+            let from = repo.join(format!("{DB_FILE}{ext}"));
+            if from.exists() {
+                std::fs::rename(&from, repo.join(format!("{DB_FILE}.{suffix}{ext}")))?;
+            }
+        }
+        println!("Índice atual guardado como {DB_FILE}.{suffix}");
+    }
+
+    // Índice provisório só com a configuração do backend (permite `login` antes do restore).
+    let cfg = MetadataStore::open(&db)?;
+    if let Some(kind) = kind {
+        write_backend_config(&cfg, kind, path, api_id, target)?;
+    }
+    if cfg.get_meta_str("backend")?.is_none() {
+        bail!("informe o backend: --backend local --path <pasta> ou --backend telegram --api-id <id>");
+    }
+    let machine: Vec<(&str, Vec<u8>)> =
+        MACHINE_KEYS.iter().filter_map(|k| cfg.get_meta(k).ok().flatten().map(|v| (*k, v))).collect();
+    let backend = backend_from_meta(repo, &cfg, true).await.map_err(|e| {
+        anyhow!("{e:#}
+Depois do login, rode `infinityfs restore` de novo (a configuração do backend já foi salva).")
+    })?;
+    drop(cfg);
+
+    println!("Procurando o backup do índice no backend {}…", backend.name());
+    let tmp = repo.join(format!("{DB_FILE}.restoring"));
+    let _ = std::fs::remove_file(&tmp);
+    let outcome = match restore_index(backend.as_ref(), None, &tmp).await {
+        Err(CoreError::WrongPassphrase) => restore_index(backend.as_ref(), Some(&read_passphrase()?), &tmp).await,
+        other => other,
     };
-    let passphrase = if Engine::is_encrypted(&meta)? { Some(read_passphrase()?) } else { None };
-    Ok(Engine::open(meta, backend, passphrase.as_deref())?)
+    let outcome = outcome.context("falha na restauração")?;
+    drop(backend);
+
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(repo.join(format!("{DB_FILE}{ext}")));
+    }
+    std::fs::rename(&tmp, &db)?;
+    let meta = MetadataStore::open(&db)?;
+    for (k, v) in &machine {
+        meta.set_meta(k, v)?;
+    }
+    // Snapshots não carregam a fila de envios; sem ela, arquivos que estavam sendo
+    // enviados na hora do backup simplesmente não aparecem.
+    let st = meta.stats()?;
+
+    for (s, why) in &outcome.skipped {
+        eprintln!("aviso: snapshot {} ({} UTC) ignorado: {why}", s.id, fmt_time(s.created));
+    }
+    println!(
+        "Índice restaurado do snapshot de {} UTC: {} arquivo(s), {}.",
+        fmt_time(outcome.snapshot.created),
+        st.files,
+        human(st.logical_bytes)
+    );
+    println!("Alterações feitas depois desse backup não estão no índice. Confira com `infinityfs verify`.");
+    Ok(())
 }
 
 #[cfg(feature = "telegram")]

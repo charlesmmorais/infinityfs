@@ -1,14 +1,20 @@
-//! Motor de armazenamento: junta metadados, codec e backend.
+//! Motor de armazenamento: junta metadados, codec, cache e backend.
+//!
+//! Todos os métodos recebem `&self`: o motor pode ser compartilhado entre
+//! threads (`Arc<Engine>`), o que a unidade virtual precisa. O banco SQLite
+//! fica atrás de um `Mutex`, que nunca é mantido durante E/S de rede.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::backend::StorageBackend;
+use crate::cache::ChunkCache;
 use crate::codec::{sha256_hex, ChunkCodec};
 use crate::keys::{random_salt, MasterKey};
-use crate::metadata::{FileEntry, MetadataStore, Stats};
+use crate::metadata::{ChunkEntry, FileEntry, MetadataStore, Stats};
 use crate::{Error, Result};
 
 /// Versão do formato do repositório gravada nos metadados.
@@ -16,15 +22,17 @@ pub const FORMAT_VERSION: &str = "1";
 /// Tamanho padrão de bloco: 32 MiB (bem abaixo do limite de 2 GB do Telegram
 /// e pequeno o bastante para não pesar na memória).
 pub const DEFAULT_CHUNK_SIZE: usize = 32 * 1024 * 1024;
+/// Cache padrão de blocos decifrados em memória.
+pub const DEFAULT_CACHE_BYTES: usize = 256 * 1024 * 1024;
 /// Folga para cabeçalho, nonce e tag GCM.
 const CHUNK_OVERHEAD: u64 = 64;
 
-const META_FORMAT: &str = "format_version";
+pub(crate) const META_FORMAT: &str = "format_version";
 const META_BACKEND: &str = "backend";
-const META_CHUNK_SIZE: &str = "chunk_size";
-const META_COMPRESSION: &str = "compression_level";
-const META_SALT: &str = "kdf_salt";
-const META_VERIFIER: &str = "key_verifier";
+pub(crate) const META_CHUNK_SIZE: &str = "chunk_size";
+pub(crate) const META_COMPRESSION: &str = "compression_level";
+pub(crate) const META_SALT: &str = "kdf_salt";
+pub(crate) const META_VERIFIER: &str = "key_verifier";
 
 #[derive(Debug, Clone)]
 pub struct EngineOptions {
@@ -62,11 +70,58 @@ pub struct PutStats {
     pub uploaded_bytes: u64,
 }
 
+/// Resultado do envio dos blocos de um conteúdo, ainda não associado a um caminho.
+#[derive(Debug, Clone)]
+pub struct Upload {
+    pub size: u64,
+    pub sha256: String,
+    pub chunk_hashes: Vec<String>,
+    pub stats: PutStats,
+}
+
+/// Mapa de blocos de um arquivo, com o deslocamento de cada um, para leitura
+/// em posições arbitrárias.
+#[derive(Debug, Clone)]
+pub struct ChunkMap {
+    chunks: Vec<ChunkEntry>,
+    /// `offsets[i]` = posição do primeiro byte do bloco `i` no arquivo.
+    offsets: Vec<u64>,
+    size: u64,
+}
+
+impl ChunkMap {
+    pub fn new(chunks: Vec<ChunkEntry>) -> Self {
+        let mut offsets = Vec::with_capacity(chunks.len());
+        let mut pos = 0;
+        for c in &chunks {
+            offsets.push(pos);
+            pos += c.size;
+        }
+        Self { chunks, offsets, size: pos }
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Índice do bloco que contém o byte `offset`.
+    fn locate(&self, offset: u64) -> Option<usize> {
+        if offset >= self.size {
+            return None;
+        }
+        Some(match self.offsets.binary_search(&offset) {
+            Ok(i) => i,
+            Err(i) => i - 1,
+        })
+    }
+}
+
 pub struct Engine {
-    meta: MetadataStore,
-    backend: Box<dyn StorageBackend>,
-    codec: ChunkCodec,
-    chunk_size: usize,
+    meta: Mutex<MetadataStore>,
+    pub(crate) backend: Box<dyn StorageBackend>,
+    pub(crate) codec: ChunkCodec,
+    pub(crate) chunk_size: usize,
+    cache: ChunkCache,
 }
 
 impl Engine {
@@ -108,7 +163,7 @@ impl Engine {
         meta.set_meta(META_FORMAT, FORMAT_VERSION)?;
 
         let codec = ChunkCodec::new(key.as_ref(), opts.compression_level);
-        Ok(Self { meta, backend, codec, chunk_size: opts.chunk_size })
+        Ok(Self::assemble(meta, backend, codec, opts.chunk_size))
     }
 
     /// Abre um repositório existente, conferindo a senha.
@@ -138,7 +193,17 @@ impl Engine {
         };
 
         let codec = ChunkCodec::new(key.as_ref(), compression_level);
-        Ok(Self { meta, backend, codec, chunk_size })
+        Ok(Self::assemble(meta, backend, codec, chunk_size))
+    }
+
+    fn assemble(meta: MetadataStore, backend: Box<dyn StorageBackend>, codec: ChunkCodec, chunk_size: usize) -> Self {
+        Self { meta: Mutex::new(meta), backend, codec, chunk_size, cache: ChunkCache::new(DEFAULT_CACHE_BYTES) }
+    }
+
+    /// Ajusta o tamanho do cache de blocos em memória (0 desativa).
+    pub fn with_cache_bytes(mut self, bytes: usize) -> Self {
+        self.cache = ChunkCache::new(bytes);
+        self
     }
 
     /// Diz se um repositório já existente usa criptografia (sem precisar da senha).
@@ -158,23 +223,31 @@ impl Engine {
         self.backend.name()
     }
 
-    pub fn metadata(&self) -> &MetadataStore {
-        &self.meta
+    /// Acesso direto ao banco de metadados. Não mantenha o guard durante E/S.
+    pub fn meta(&self) -> MutexGuard<'_, MetadataStore> {
+        self.meta.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     // ---- escrita --------------------------------------------------------------
 
-    pub async fn put_file(&mut self, local: &Path, vpath: &str) -> Result<(FileEntry, PutStats)> {
+    pub async fn put_file(&self, local: &Path, vpath: &str) -> Result<(FileEntry, PutStats)> {
         let f = tokio::fs::File::open(local).await?;
         self.put_reader(f, vpath).await
     }
 
-    pub async fn put_bytes(&mut self, data: &[u8], vpath: &str) -> Result<(FileEntry, PutStats)> {
+    pub async fn put_bytes(&self, data: &[u8], vpath: &str) -> Result<(FileEntry, PutStats)> {
         self.put_reader(data, vpath).await
     }
 
-    /// Lê `reader` em blocos, envia os que ainda não existem e grava o arquivo.
-    pub async fn put_reader<R: AsyncRead + Unpin>(&mut self, mut reader: R, vpath: &str) -> Result<(FileEntry, PutStats)> {
+    pub async fn put_reader<R: AsyncRead + Unpin>(&self, reader: R, vpath: &str) -> Result<(FileEntry, PutStats)> {
+        let up = self.upload(reader).await?;
+        let entry = self.commit(vpath, &up)?;
+        Ok((entry, up.stats))
+    }
+
+    /// Lê `reader` em blocos e envia os que ainda não existem no backend.
+    /// O conteúdo só aparece no índice depois de [`commit`](Self::commit).
+    pub async fn upload<R: AsyncRead + Unpin>(&self, mut reader: R) -> Result<Upload> {
         let mut file_hash = Sha256::new();
         let mut hashes = Vec::new();
         let mut total: u64 = 0;
@@ -192,26 +265,37 @@ impl Engine {
             stats.chunks += 1;
 
             let hash = sha256_hex(chunk);
-            if self.meta.get_chunk(&hash)?.is_some() {
+            let exists = self.meta().get_chunk(&hash)?.is_some();
+            if exists {
                 stats.deduplicated += 1;
             } else {
                 let remote_id = self.codec.chunk_id(&hash);
                 let blob = self.codec.encode(chunk, &remote_id)?;
                 let stored = blob.len() as u64;
                 let reference = self.backend.put(&remote_id, blob).await?;
-                self.meta.add_chunk(&hash, &remote_id, &reference, n as u64, stored)?;
-                stats.uploaded_bytes += stored;
+                let inserted = self.meta().add_chunk(&hash, &remote_id, &reference, n as u64, stored)?;
+                if inserted {
+                    stats.uploaded_bytes += stored;
+                } else if reference != remote_id {
+                    // Outro envio concorrente registrou o mesmo bloco: descarta a cópia.
+                    // (Se o backend usa o próprio nome como referência, é o mesmo objeto.)
+                    let _ = self.backend.delete(&reference).await;
+                    stats.deduplicated += 1;
+                }
             }
             hashes.push(hash);
 
             if n < buf.len() {
-                break; // fim do arquivo
+                break; // fim do fluxo
             }
         }
 
-        let sha = hex::encode(file_hash.finalize());
-        let entry = self.meta.commit_file(vpath, total, &sha, &hashes)?;
-        Ok((entry, stats))
+        Ok(Upload { size: total, sha256: hex::encode(file_hash.finalize()), chunk_hashes: hashes, stats })
+    }
+
+    /// Associa um conteúdo enviado a um caminho (substituindo o anterior).
+    pub fn commit(&self, vpath: &str, up: &Upload) -> Result<FileEntry> {
+        self.meta().commit_file(vpath, up.size, &up.sha256, &up.chunk_hashes)
     }
 
     // ---- leitura --------------------------------------------------------------
@@ -245,11 +329,16 @@ impl Engine {
     }
 
     pub async fn get_writer<W: AsyncWrite + Unpin>(&self, vpath: &str, writer: &mut W) -> Result<FileEntry> {
-        let entry = self.meta.get_file(vpath)?.ok_or_else(|| Error::NotFound(vpath.to_owned()))?;
+        let (entry, chunks) = {
+            let meta = self.meta();
+            let entry = meta.get_file(vpath)?.ok_or_else(|| Error::NotFound(vpath.to_owned()))?;
+            let chunks = meta.file_chunks(entry.id)?;
+            (entry, chunks)
+        };
         let mut file_hash = Sha256::new();
-        for chunk in self.meta.file_chunks(entry.id)? {
-            let data = self.fetch_chunk(&chunk.hash, &chunk.remote_id, &chunk.backend_ref, chunk.size).await?;
-            file_hash.update(&data);
+        for chunk in &chunks {
+            let data = self.fetch_chunk(chunk).await?;
+            file_hash.update(data.as_slice());
             writer.write_all(&data).await?;
         }
         writer.flush().await?;
@@ -259,65 +348,109 @@ impl Engine {
         Ok(entry)
     }
 
-    async fn fetch_chunk(&self, hash: &str, remote_id: &str, reference: &String, size: u64) -> Result<Vec<u8>> {
-        let blob = self.backend.get(reference).await?;
-        let data = self.codec.decode(&blob, remote_id, size as usize)?;
-        if data.len() as u64 != size || sha256_hex(&data) != hash {
-            return Err(Error::Integrity(format!("bloco {hash} corrompido")));
+    /// Mapa de blocos de um arquivo, para leituras com [`read_at`](Self::read_at).
+    pub fn chunk_map(&self, file: &FileEntry) -> Result<ChunkMap> {
+        Ok(ChunkMap::new(self.meta().file_chunks(file.id)?))
+    }
+
+    /// Lê até `buf.len()` bytes a partir de `offset`. Devolve quantos bytes
+    /// foram lidos (0 no fim do arquivo). Usa o cache de blocos.
+    pub async fn read_at(&self, map: &ChunkMap, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let mut done = 0;
+        let mut pos = offset;
+        while done < buf.len() {
+            let Some(i) = map.locate(pos) else { break };
+            let chunk = &map.chunks[i];
+            let data = self.fetch_chunk(chunk).await?;
+            let start = (pos - map.offsets[i]) as usize;
+            let n = (data.len() - start).min(buf.len() - done);
+            buf[done..done + n].copy_from_slice(&data[start..start + n]);
+            done += n;
+            pos += n as u64;
         }
+        Ok(done)
+    }
+
+    async fn fetch_chunk(&self, chunk: &ChunkEntry) -> Result<Arc<Vec<u8>>> {
+        if let Some(data) = self.cache.get(&chunk.hash) {
+            return Ok(data);
+        }
+        let blob = self.backend.get(&chunk.backend_ref).await?;
+        let data = self.codec.decode(&blob, &chunk.remote_id, chunk.size as usize)?;
+        if data.len() as u64 != chunk.size || sha256_hex(&data) != chunk.hash {
+            return Err(Error::Integrity(format!("bloco {} corrompido", chunk.hash)));
+        }
+        let data = Arc::new(data);
+        self.cache.insert(&chunk.hash, Arc::clone(&data));
         Ok(data)
     }
 
     // ---- gerenciamento ---------------------------------------------------------
 
     pub fn list(&self, prefix: &str) -> Result<Vec<FileEntry>> {
-        self.meta.list_files(prefix)
+        self.meta().list_files(prefix)
     }
 
     pub fn stat(&self, vpath: &str) -> Result<FileEntry> {
-        self.meta.get_file(vpath)?.ok_or_else(|| Error::NotFound(vpath.to_owned()))
+        self.meta().get_file(vpath)?.ok_or_else(|| Error::NotFound(vpath.to_owned()))
     }
 
     /// Remove o arquivo do índice. Os blocos só são apagados do backend pelo [`gc`](Self::gc).
-    pub fn delete(&mut self, vpath: &str) -> Result<()> {
-        if self.meta.delete_file(vpath)? {
+    pub fn delete(&self, vpath: &str) -> Result<()> {
+        if self.meta().delete_file(vpath)? {
             Ok(())
         } else {
             Err(Error::NotFound(vpath.to_owned()))
         }
     }
 
-    pub fn rename(&mut self, src: &str, dst: &str) -> Result<()> {
-        self.meta.move_file(src, dst)
+    pub fn rename(&self, src: &str, dst: &str) -> Result<()> {
+        self.meta().rename(src, dst, false)
     }
 
     pub fn stats(&self) -> Result<Stats> {
-        self.meta.stats()
+        self.meta().stats()
     }
 
     /// Apaga do backend os blocos que nenhum arquivo referencia mais.
     /// Devolve (blocos removidos, bytes liberados no backend).
-    pub async fn gc(&mut self) -> Result<(u64, u64)> {
+    ///
+    /// Não rode enquanto houver envios em andamento: um bloco recém-enviado
+    /// fica órfão até o arquivo ser confirmado. A CLI garante isso com o
+    /// lock do repositório.
+    pub async fn gc(&self) -> Result<(u64, u64)> {
+        let orphans = self.meta().orphan_chunks()?;
         let mut removed = 0;
         let mut freed = 0;
-        for c in self.meta.orphan_chunks()? {
+        for c in orphans {
             self.backend.delete(&c.backend_ref).await?;
-            self.meta.remove_chunk(&c.hash)?;
+            self.meta().remove_chunk(&c.hash)?;
             removed += 1;
             freed += c.stored_size;
         }
         Ok((removed, freed))
     }
 
-    /// Baixa e confere todos os blocos dos arquivos sob `prefix`.
+    /// Baixa e confere todos os blocos dos arquivos sob `prefix` (sem usar o cache).
     pub async fn verify(&self, prefix: &str) -> Result<VerifyReport> {
         let mut report = VerifyReport::default();
-        for f in self.meta.list_files(prefix)? {
+        let files = self.meta().list_files(prefix)?;
+        for f in files {
             report.files_checked += 1;
+            let chunks = self.meta().file_chunks(f.id)?;
             let mut file_hash = Sha256::new();
             let mut failed = false;
-            for c in self.meta.file_chunks(f.id)? {
-                match self.fetch_chunk(&c.hash, &c.remote_id, &c.backend_ref, c.size).await {
+            for c in &chunks {
+                let result = async {
+                    let blob = self.backend.get(&c.backend_ref).await?;
+                    let data = self.codec.decode(&blob, &c.remote_id, c.size as usize)?;
+                    if data.len() as u64 != c.size || sha256_hex(&data) != c.hash {
+                        return Err(Error::Integrity(format!("bloco {} corrompido", c.hash)));
+                    }
+                    Ok(data)
+                }
+                .await;
+                match result {
                     Ok(data) => {
                         report.chunks_checked += 1;
                         report.bytes_checked += data.len() as u64;

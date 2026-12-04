@@ -27,6 +27,16 @@ pub trait StorageBackend: Send + Sync {
     /// Remove um bloco. Remover algo que já não existe não é erro.
     async fn delete(&self, reference: &BackendRef) -> Result<()>;
 
+    /// Procura o objeto mais recente guardado com este `name` via [`put`](Self::put).
+    ///
+    /// Usado só para objetos de controle (o manifesto do backup do índice),
+    /// que precisam ser achados sem o índice local. Blocos comuns nunca são
+    /// procurados por nome.
+    async fn find_named(&self, name: &str) -> Result<Option<BackendRef>> {
+        let _ = name;
+        Err(crate::Error::Backend(format!("o backend {} não suporta busca por nome", self.name())))
+    }
+
     /// Tamanho máximo de um objeto aceito pelo backend, em bytes.
     fn max_object_size(&self) -> u64 {
         u64::MAX
