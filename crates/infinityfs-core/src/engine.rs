@@ -428,8 +428,7 @@ impl Engine {
     pub fn prefetch(self: &Arc<Self>, rt: &tokio::runtime::Handle, map: &Arc<ChunkMap>, offset: u64, count: usize) -> usize {
         let Some(first) = map.locate(offset) else { return 0 };
         let mut scheduled = 0;
-        for i in first + 1..(first + 1 + count).min(map.len()) {
-            let chunk = &map.chunks[i];
+        for chunk in map.chunks.iter().skip(first + 1).take(count) {
             if self.cache.contains(&chunk.hash) || self.inflight.lock().unwrap().contains_key(&chunk.hash) {
                 continue;
             }
