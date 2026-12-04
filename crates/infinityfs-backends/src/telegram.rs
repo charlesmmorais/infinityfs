@@ -12,7 +12,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use grammers_client::message::InputMessage;
 use grammers_client::session::types::PeerRef;
-use grammers_client::{tl, Client, SenderPool, SignInError};
+use grammers_client::{Client, SenderPool, SignInError};
 
 use crate::telegram_session::FileSession;
 use infinityfs_core::{BackendRef, Error, Result, StorageBackend};
@@ -99,7 +99,17 @@ impl TelegramBackend {
     /// Resolve o chat de destino. Precisa ser chamado (uma vez) após o login.
     pub async fn resolve_target(&mut self) -> Result<()> {
         let peer = match &self.target {
-            Target::SavedMessages => PeerRef::from(tl::types::InputPeerSelf {}),
+            // A referência genérica "eu" (InputPeerSelf) serve para enviar, mas o
+            // grammers descarta, em `get_messages_by_id`, mensagens cujo chat não
+            // é exatamente o pedido — e elas voltam com o id real do usuário.
+            // Por isso usamos a referência real da conta.
+            Target::SavedMessages => {
+                let me = self.client.get_me().await.map_err(backend_err)?;
+                me.to_ref()
+                    .await
+                    .map_err(backend_err)?
+                    .ok_or_else(|| backend_err("não foi possível obter a referência da própria conta"))?
+            }
             Target::Username(name) => {
                 let peer = self
                     .client
