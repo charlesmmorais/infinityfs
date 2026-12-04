@@ -219,7 +219,7 @@ async fn run(cli: Cli) -> Result<()> {
                 chunk_mib
             );
             if engine.backend_name() == "telegram" {
-                println!("Próximo passo: infinityfs login --phone +55...");
+                println!("Próximo passo: {} login --phone +55...", cmd(&repo));
             }
         }
 
@@ -605,6 +605,18 @@ fn utf8_console() {}
 
 // ---- abertura do repositório ------------------------------------------------
 
+/// Como chamar o programa para este repositório nas dicas ao usuário: com
+/// `--repo` quando ele não é o padrão (nem vem de `INFINITYFS_REPO`), já que
+/// cada repositório tem a própria sessão do Telegram.
+fn cmd(repo: &Path) -> String {
+    let implicit = std::env::var_os("INFINITYFS_REPO").map(PathBuf::from).unwrap_or_else(default_repo);
+    if repo == implicit {
+        "infinityfs".into()
+    } else {
+        format!("infinityfs --repo \"{}\"", repo.display())
+    }
+}
+
 fn default_repo() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_DATA_HOME"))
@@ -667,7 +679,7 @@ async fn backend_from_meta(repo: &Path, meta: &MetadataStore, connect: bool) -> 
             let mut tg = connect_telegram(repo, meta).await?;
             if connect {
                 if !tg.is_authorized().await? {
-                    bail!("sessão do Telegram não autorizada — rode `infinityfs login --phone +55...`");
+                    bail!("sessão do Telegram não autorizada — rode `{} login --phone +55...`", cmd(repo));
                 }
                 tg.resolve_target().await?;
             }
@@ -730,8 +742,11 @@ async fn restore(
     let machine: Vec<(&str, Vec<u8>)> =
         MACHINE_KEYS.iter().filter_map(|k| cfg.get_meta(k).ok().flatten().map(|v| (*k, v))).collect();
     let backend = backend_from_meta(repo, &cfg, true).await.map_err(|e| {
-        anyhow!("{e:#}
-Depois do login, rode `infinityfs restore` de novo (a configuração do backend já foi salva).")
+        anyhow!(
+            "{e:#}
+Depois do login, rode `{} restore` de novo (a configuração do backend já foi salva).",
+            cmd(repo)
+        )
     })?;
     drop(cfg);
 
