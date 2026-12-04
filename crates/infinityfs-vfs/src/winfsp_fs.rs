@@ -382,8 +382,40 @@ impl Mounted {
     }
 }
 
+/// Carrega a DLL do WinFsp a partir da pasta de instalação registrada pelo
+/// instalador (`HKLM\SOFTWARE\WOW6432Node\WinFsp\InstallDir`). Com a DLL já
+/// carregada, o DELAYLOAD a reaproveita. Sem isso, o Windows só procuraria a
+/// DLL ao lado do executável e no PATH. Falhas são ignoradas: `winfsp_init`
+/// ainda tenta os caminhos padrão e dá a mensagem de erro.
+fn preload_installed_winfsp() {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+
+    let dll = if cfg!(target_arch = "aarch64") { "winfsp-a64.dll" } else { "winfsp-x64.dll" };
+    for key in [w!("SOFTWARE\\WOW6432Node\\WinFsp"), w!("SOFTWARE\\WinFsp")] {
+        let mut buf = [0u16; 1024];
+        let mut size = (buf.len() * 2) as u32;
+        // SAFETY: buffer e tamanho válidos; RRF_RT_REG_SZ garante texto terminado em nulo.
+        let status = unsafe {
+            RegGetValueW(HKEY_LOCAL_MACHINE, key, w!("InstallDir"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size))
+        };
+        if status.is_err() {
+            continue;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let dir = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+        let path = HSTRING::from(dir.join("bin").join(dll).as_os_str());
+        // SAFETY: caminho absoluto de uma DLL do sistema; só carrega o módulo.
+        if unsafe { LoadLibraryW(&path) }.is_ok() {
+            return;
+        }
+    }
+}
+
 /// Carrega o WinFsp, cria o sistema de arquivos e monta.
 pub fn mount(vfs: Arc<Vfs>, opts: &MountOptions) -> std::result::Result<Mounted, String> {
+    preload_installed_winfsp();
     winfsp::winfsp_init().map_err(|_| {
         "WinFsp não encontrado. Instale em https://winfsp.dev/rel/ e tente de novo.".to_string()
     })?;

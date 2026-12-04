@@ -180,6 +180,7 @@ struct CacheArgs {
 
 #[tokio::main]
 async fn main() {
+    utf8_console();
     if let Err(e) = run(Cli::parse()).await {
         eprintln!("erro: {e:#}");
         std::process::exit(1);
@@ -584,6 +585,23 @@ async fn shutdown_signal() -> Result<()> {
     tokio::signal::ctrl_c().await?;
     Ok(())
 }
+
+/// No Windows, o console usa a página de código antiga (850/437) por padrão, e
+/// o prompt de senha (escrito como bytes UTF-8) aparece com acentos trocados.
+#[cfg(windows)]
+fn utf8_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleOutputCP(code_page: u32) -> i32;
+    }
+    // SAFETY: função do Win32 sem pré-condições; falha só é ignorada.
+    unsafe {
+        SetConsoleOutputCP(65001);
+    }
+}
+
+#[cfg(not(windows))]
+fn utf8_console() {}
 
 // ---- abertura do repositório ------------------------------------------------
 

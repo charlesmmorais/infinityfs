@@ -319,6 +319,22 @@ impl Vfs {
         }
     }
 
+    /// Normaliza `path` e troca a pasta-mãe pela grafia guardada no índice.
+    /// Num volume sem distinção de caixa, o WinFsp entrega as pastas do caminho
+    /// em MAIÚSCULAS (só o último nome vem como o usuário digitou); sem isto,
+    /// `/Docs/a.txt` seria gravado como `/DOCS/a.txt`.
+    fn canonical(&self, path: &str) -> Result<String> {
+        let path = normalize_path(path)?;
+        let (Some(parent), Some(name)) = (parent_of(&path), path.rsplit('/').next()) else { return Ok(path) };
+        if parent == "/" {
+            return Ok(path);
+        }
+        match self.engine.meta().lookup(parent)? {
+            Some(Node::Dir(d)) => Ok(format!("{}/{name}", d.path)),
+            _ => Ok(path),
+        }
+    }
+
     fn check_parent(&self, path: &str) -> Result<()> {
         let parent = parent_of(path).ok_or_else(|| Error::InvalidPath(path.to_owned()))?;
         match self.stat(parent) {
@@ -337,7 +353,7 @@ impl Vfs {
 
     /// Cria um arquivo novo e vazio.
     pub fn create_file(&self, path: &str) -> Result<Handle> {
-        let path = normalize_path(path)?;
+        let path = self.canonical(path)?;
         self.check_parent(&path)?;
         if self.stat(&path).is_ok() {
             return Err(Error::AlreadyExists(path));
@@ -350,7 +366,7 @@ impl Vfs {
 
     /// Cria uma pasta.
     pub fn mkdir(&self, path: &str) -> Result<Handle> {
-        let path = normalize_path(path)?;
+        let path = self.canonical(path)?;
         self.check_parent(&path)?;
         if self.stat(&path).is_ok() {
             return Err(Error::AlreadyExists(path));
@@ -545,7 +561,7 @@ impl Vfs {
     /// Renomeia/move o item do handle.
     pub fn rename(&self, h: &Handle, new_path: &str, replace: bool) -> Result<()> {
         let src = h.path();
-        let dst = normalize_path(new_path)?;
+        let dst = self.canonical(new_path)?;
         self.check_parent(&dst)?;
         let mut table = self.table();
         let same = src.eq_ignore_ascii_case(&dst);

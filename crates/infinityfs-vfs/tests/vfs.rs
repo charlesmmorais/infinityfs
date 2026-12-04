@@ -312,3 +312,21 @@ fn sequential_reads_prefetch_next_chunks() {
     assert_eq!(&buf[..], &data[750..800]);
     f.vfs.close(h).unwrap();
 }
+
+#[test]
+fn keeps_stored_folder_casing() {
+    // O WinFsp manda as pastas do caminho em maiúsculas.
+    let f = fixture();
+    let d = f.vfs.mkdir("/Docs").unwrap();
+    f.vfs.close(d).unwrap();
+    let d = f.vfs.mkdir("/DOCS/Sub").unwrap();
+    f.vfs.close(d).unwrap();
+    f.write_new("/DOCS/a.txt", b"oi");
+    f.write_new("/DOCS/SUB/b.txt", b"x");
+    let h = f.vfs.open("/DOCS/a.txt").unwrap();
+    f.vfs.rename(&h, "/DOCS/SUB/Notas.txt", false).unwrap();
+    f.vfs.close(h).unwrap();
+    f.settle();
+    let paths: Vec<String> = f.vfs.engine().list("/").unwrap().into_iter().map(|e| e.path).collect();
+    assert_eq!(paths, ["/Docs/Sub/b.txt", "/Docs/Sub/Notas.txt"]);
+}

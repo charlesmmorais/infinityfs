@@ -13,7 +13,16 @@ pub struct LocalBackend {
 impl LocalBackend {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
-        std::fs::create_dir_all(&root)?;
+        if let Err(e) = std::fs::create_dir_all(&root) {
+            let mut msg = format!("não foi possível criar a pasta de blocos {}: {e}", root.display());
+            if e.kind() == std::io::ErrorKind::NotFound {
+                msg.push_str(
+                    ". Confira se a unidade ou pasta existe. A letra da montagem (ex.: T:) só \
+                     aparece depois do `mount` e não pode guardar os próprios blocos",
+                );
+            }
+            return Err(Error::Config(msg));
+        }
         Ok(Self { root })
     }
 
@@ -67,5 +76,20 @@ impl StorageBackend for LocalBackend {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(Error::Io(e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_drive_names_the_path() {
+        // Procura uma letra de unidade que não exista.
+        let Some(drive) = ('D'..='Z').rev().find(|d| !Path::new(&format!("{d}:\\")).exists()) else { return };
+        let path = format!("{drive}:\\InfinityBlocks");
+        let err = LocalBackend::new(&path).err().expect("deveria falhar").to_string();
+        assert!(err.contains(&path) && err.contains("mount"), "{err}");
     }
 }
