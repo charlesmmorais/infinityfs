@@ -9,14 +9,18 @@ rust-version.workspace = true
 
 [features]
 default = ["telegram"]
-telegram = ["dep:grammers-client", "dep:grammers-session"]
+telegram = ["dep:grammers-client", "dep:grammers-session", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 infinityfs-core.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 grammers-client = { version = "0.12", optional = true }
-grammers-session = { version = "0.12", optional = true }
+# Sem "sqlite-storage": ele embute outra cópia do SQLite (libsql), que
+# conflita com o rusqlite do índice. A sessão é guardada em JSON (telegram_session.rs).
+grammers-session = { version = "0.12", optional = true, default-features = false, features = ["serde"] }
+serde = { version = "1", optional = true, features = ["derive"] }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

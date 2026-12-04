@@ -3,6 +3,8 @@
 pub mod local;
 #[cfg(feature = "telegram")]
 pub mod telegram;
+#[cfg(feature = "telegram")]
+pub mod telegram_session;
 
 pub use local::LocalBackend;
 #[cfg(feature = "telegram")]

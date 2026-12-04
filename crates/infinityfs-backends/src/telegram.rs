@@ -11,9 +11,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use grammers_client::message::InputMessage;
-use grammers_client::session::storages::SqliteSession;
 use grammers_client::session::types::PeerRef;
 use grammers_client::{tl, Client, SenderPool, SignInError};
+
+use crate::telegram_session::FileSession;
 use infinityfs_core::{BackendRef, Error, Result, StorageBackend};
 use tokio::task::JoinHandle;
 
@@ -61,7 +62,7 @@ impl TelegramBackend {
     /// Conecta usando (ou criando) o arquivo de sessão. Não exige login ainda;
     /// use [`is_authorized`](Self::is_authorized) e [`login`](Self::login).
     pub async fn connect(session_file: &Path, api_id: i32, target: Target) -> Result<Self> {
-        let session = Arc::new(SqliteSession::open(session_file).await.map_err(backend_err)?);
+        let session = Arc::new(FileSession::open(session_file).map_err(backend_err)?);
         let SenderPool { runner, handle, .. } = SenderPool::new(Arc::clone(&session), api_id);
         let client = Client::new(handle);
         let runner = tokio::spawn(runner.run());
