@@ -79,11 +79,10 @@ impl StorageBackend for LocalBackend {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn missing_drive_names_the_path() {
         // Procura uma letra de unidade que não exista.
