@@ -1,8 +1,8 @@
-// Manutenção: integridade, limpeza de blocos sem uso, cache e backup.
+// Manutenção: integridade, versões, limpeza de blocos sem uso, cache e backup.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, backendLabel, errorMessage, fmtTime, human, Status, VerifyResult } from "./api";
+import { api, backendLabel, errorMessage, fmtTime, human, Status, VerifyResult, VersionPolicy } from "./api";
 import { Spinner, useToast } from "./ui";
 
 export default function Maintenance({ status }: { status: Status }) {
@@ -51,7 +51,9 @@ export default function Maintenance({ status }: { status: Status }) {
             {repo.path}
           </dd>
           <dt>Backend</dt>
-          <dd>{backendLabel(repo.backend)}</dd>
+          <dd className="ellipsis" title={repo.location}>
+            {backendLabel(repo.backend)} — {repo.location === "me" ? "Mensagens Salvas" : repo.location}
+          </dd>
           <dt>Criptografia</dt>
           <dd>{repo.encrypted ? "AES-256-GCM" : "desativada"}</dd>
           <dt>Arquivos</dt>
@@ -116,10 +118,13 @@ export default function Maintenance({ status }: { status: Status }) {
         )}
       </section>
 
+      <VersionsPanel status={status} />
+
       <section className="panel">
         <h3>Liberar espaço no backend</h3>
         <p className="muted">
-          Arquivos apagados deixam blocos sem uso no backend. Exige a unidade desmontada e nenhum envio pendente.
+          Blocos que nenhum arquivo nem versão guardada usa mais são apagados do backend. Exige a unidade desmontada e
+          nenhum envio pendente.
         </p>
         <button
           disabled={collecting || !!repo.mountPoint || status.queue.length > 0}
@@ -154,5 +159,79 @@ export default function Maintenance({ status }: { status: Status }) {
         </button>
       </section>
     </div>
+  );
+}
+
+function VersionsPanel({ status }: { status: Status }) {
+  const repo = status.repo!;
+  const [policy, setPolicy] = useState<VersionPolicy | null>(null);
+  const [keep, setKeep] = useState("");
+  const [days, setDays] = useState("");
+  const [saving, setSaving] = useState(false);
+  const toast = useToast();
+
+  useEffect(() => {
+    api
+      .versionPolicy()
+      .then((p) => {
+        setPolicy(p);
+        setKeep(String(p.keep));
+        setDays(String(p.maxDays));
+      })
+      .catch((e) => toast("error", errorMessage(e)));
+  }, []);
+
+  const valid = /^\d+$/.test(keep) && /^\d+$/.test(days);
+  const dirty = policy && valid && (Number(keep) !== policy.keep || Number(days) !== policy.maxDays);
+
+  const save = async () => {
+    const next = { keep: Number(keep), maxDays: Number(days) };
+    if (next.keep === 0 && repo.versions > 0) {
+      const ok = await ask(`Desligar o versionamento apaga as ${repo.versions} versão(ões) guardada(s) e a lixeira. Continuar?`, {
+        title: "Desligar versões",
+        kind: "warning",
+        okLabel: "Desligar",
+        cancelLabel: "Cancelar",
+      });
+      if (!ok) return;
+    }
+    setSaving(true);
+    try {
+      const n = await api.setVersionPolicy(next);
+      setPolicy(next);
+      toast("success", n > 0 ? `Retenção salva; ${n} versão(ões) fora dela apagada(s).` : "Retenção salva.");
+    } catch (e) {
+      toast("error", errorMessage(e));
+    }
+    setSaving(false);
+  };
+
+  return (
+    <section className="panel">
+      <h3>Versões e lixeira</h3>
+      <p className="muted">
+        Ao substituir ou apagar um arquivo, o conteúdo anterior é guardado. Partes iguais entre versões não ocupam espaço
+        de novo.
+      </p>
+      <dl className="facts">
+        <dt>Guardadas</dt>
+        <dd>
+          {repo.versions} versão(ões), {human(repo.versionBytes)}
+        </dd>
+      </dl>
+      <div className="row">
+        <label className="grow">
+          Versões por arquivo (0 desliga)
+          <input inputMode="numeric" value={keep} onChange={(e) => setKeep(e.target.value.trim())} />
+        </label>
+        <label className="grow">
+          Apagar após (dias, 0 = nunca)
+          <input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value.trim())} />
+        </label>
+      </div>
+      <button disabled={!dirty || saving} onClick={save}>
+        {saving ? <Spinner /> : "Salvar retenção"}
+      </button>
+    </section>
   );
 }

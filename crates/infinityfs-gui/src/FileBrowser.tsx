@@ -1,11 +1,14 @@
 // Navegador de arquivos do repositório: listar, enviar (botões ou arrastar),
-// baixar, criar pasta, renomear e apagar.
+// baixar, criar pasta, renomear, apagar, versões, lixeira e sincronização.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, Entry, errorMessage, fmtTime, human, joinPath, parentPath, Status } from "./api";
+import SyncDialog from "./SyncDialog";
+import TrashDialog from "./TrashDialog";
 import { Modal, Spinner, useToast } from "./ui";
+import VersionsDialog from "./VersionsDialog";
 
 export default function FileBrowser({ status }: { status: Status }) {
   const [cwd, setCwd] = useState("/");
@@ -15,6 +18,7 @@ export default function FileBrowser({ status }: { status: Status }) {
   const [filter, setFilter] = useState("");
   const [dragging, setDragging] = useState(false);
   const [naming, setNaming] = useState<{ kind: "mkdir" | "rename"; entry?: Entry } | null>(null);
+  const [dialog, setDialog] = useState<{ kind: "versions"; entry: Entry } | { kind: "trash" } | { kind: "sync" } | null>(null);
   const toast = useToast();
 
   const load = useCallback(
@@ -116,7 +120,8 @@ export default function FileBrowser({ status }: { status: Status }) {
   const remove = async () => {
     const names = chosen.length === 1 ? `"${chosen[0].name}"` : `${chosen.length} itens`;
     const dirs = chosen.some((e) => e.isDir) ? " Pastas são apagadas com todo o conteúdo." : "";
-    if (!(await ask(`Apagar ${names}?${dirs}`, { title: "Apagar", kind: "warning", okLabel: "Apagar", cancelLabel: "Cancelar" })))
+    const back = " Os arquivos podem ser recuperados na Lixeira enquanto a retenção de versões permitir.";
+    if (!(await ask(`Apagar ${names}?${dirs}${back}`, { title: "Apagar", kind: "warning", okLabel: "Apagar", cancelLabel: "Cancelar" })))
       return;
     try {
       await api.remove(chosen.map((e) => e.path));
@@ -164,6 +169,20 @@ export default function FileBrowser({ status }: { status: Status }) {
         <button className="danger" disabled={!chosen.length} onClick={remove}>
           Apagar
         </button>
+        <span className="divider" />
+        <button
+          disabled={chosen.length !== 1 || chosen[0].isDir}
+          title="Versões anteriores do arquivo selecionado"
+          onClick={() => setDialog({ kind: "versions", entry: chosen[0] })}
+        >
+          Versões
+        </button>
+        <button title="Arquivos apagados que ainda podem ser recuperados" onClick={() => setDialog({ kind: "trash" })}>
+          Lixeira
+        </button>
+        <button title="Sincronizar uma pasta do computador com uma pasta do repositório" onClick={() => setDialog({ kind: "sync" })}>
+          Sincronizar pasta…
+        </button>
         <span className="grow" />
         <button className="icon" title="Atualizar" onClick={() => load(cwd)}>
           ⟳
@@ -198,7 +217,7 @@ export default function FileBrowser({ status }: { status: Status }) {
                   key={e.path}
                   className={selected.has(e.path) ? "sel" : ""}
                   onClick={(ev) => click(e, ev)}
-                  onDoubleClick={() => e.isDir && setCwd(e.path)}
+                  onDoubleClick={() => (e.isDir ? setCwd(e.path) : setDialog({ kind: "versions", entry: e }))}
                 >
                   <td>
                     <span className="ficon">{e.isDir ? "📁" : "📄"}</span>
@@ -225,6 +244,34 @@ export default function FileBrowser({ status }: { status: Status }) {
         {visible.length} item(ns)
         {chosen.length > 0 && ` · ${chosen.length} selecionado(s), ${human(chosen.reduce((s, e) => s + e.size, 0))}`}
       </div>
+
+      {dialog?.kind === "versions" && (
+        <VersionsDialog
+          entry={dialog.entry}
+          onClose={(changed) => {
+            setDialog(null);
+            if (changed) load(cwd);
+          }}
+        />
+      )}
+      {dialog?.kind === "trash" && (
+        <TrashDialog
+          cwd={cwd}
+          onClose={(changed) => {
+            setDialog(null);
+            if (changed) load(cwd);
+          }}
+        />
+      )}
+      {dialog?.kind === "sync" && (
+        <SyncDialog
+          cwd={cwd}
+          onClose={(changed) => {
+            setDialog(null);
+            if (changed) load(cwd);
+          }}
+        />
+      )}
 
       {naming && (
         <NameDialog

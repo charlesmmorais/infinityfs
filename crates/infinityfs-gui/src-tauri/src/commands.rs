@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::anyhow;
-use infinityfs_app::{BackendConfig, CacheSettings, RepoSummary};
-use infinityfs_core::{EngineOptions, LogLevel, RepoLock, TransferKind};
+use infinityfs_app::sync::{SyncAction, SyncMode, SyncOptions};
+use infinityfs_app::{BackendConfig, CacheSettings, RepoSummary, S3Settings, WebDavSettings};
+use infinityfs_core::{EngineOptions, LogLevel, RepoLock, TransferKind, VersionEntry, VersionPolicy};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
@@ -111,13 +112,69 @@ pub async fn list_repos(extra: Vec<String>) -> CmdResult<Vec<RepoInfo>> {
 pub struct NewRepo {
     /// Nome (pasta dentro da pasta padrão) ou caminho completo.
     name: String,
-    /// `local` ou `telegram`.
+    /// `local`, `telegram`, `s3` ou `webdav`.
     backend: String,
     blocks_path: Option<String>,
     api_id: Option<i32>,
     target: Option<String>,
+    s3: Option<S3Spec>,
+    webdav: Option<WebDavSpec>,
     /// `None` = sem criptografia.
     passphrase: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct S3Spec {
+    endpoint: Option<String>,
+    region: Option<String>,
+    bucket: String,
+    prefix: Option<String>,
+    path_style: bool,
+    access_key: String,
+    secret_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavSpec {
+    url: String,
+    username: String,
+    password: String,
+}
+
+/// Configuração S3/WebDAV vinda do formulário (`None` para os outros backends).
+fn remote_config(backend: &str, s3: Option<S3Spec>, webdav: Option<WebDavSpec>) -> CmdResult<Option<BackendConfig>> {
+    let missing = |what: &str| CmdError::new("error", format!("informe {what}"));
+    Ok(match backend {
+        "s3" => {
+            let s = s3.ok_or_else(|| missing("os dados do bucket"))?;
+            let endpoint = s.endpoint.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty());
+            if s.bucket.trim().is_empty() {
+                return Err(missing("o nome do bucket"));
+            }
+            if s.access_key.trim().is_empty() || s.secret_key.is_empty() {
+                return Err(missing("a chave de acesso e a chave secreta"));
+            }
+            Some(BackendConfig::S3(S3Settings {
+                path_style: s.path_style && endpoint.is_some(),
+                endpoint,
+                region: s.region.unwrap_or_default().trim().to_owned(),
+                bucket: s.bucket.trim().to_owned(),
+                prefix: s.prefix.unwrap_or_default().trim().to_owned(),
+                access_key: s.access_key.trim().to_owned(),
+                secret_key: s.secret_key,
+            }))
+        }
+        "webdav" => {
+            let w = webdav.ok_or_else(|| missing("a URL do WebDAV"))?;
+            if w.url.trim().is_empty() {
+                return Err(missing("a URL do WebDAV"));
+            }
+            Some(BackendConfig::WebDav(WebDavSettings { url: w.url.trim().to_owned(), username: w.username.trim().to_owned(), password: w.password }))
+        }
+        _ => None,
+    })
 }
 
 #[tauri::command]
@@ -143,7 +200,10 @@ pub async fn create_repo(req: NewRepo) -> CmdResult<RepoInfo> {
             api_id: req.api_id.ok_or_else(|| CmdError::new("error", "informe o api_id do Telegram"))?,
             target: req.target.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "me".into()),
         },
-        other => return Err(CmdError::new("error", format!("backend desconhecido: {other}"))),
+        other => match remote_config(other, req.s3, req.webdav)? {
+            Some(cfg) => cfg,
+            None => return Err(CmdError::new("error", format!("backend desconhecido: {other}"))),
+        },
     };
     if let Some(p) = &req.passphrase {
         if p.chars().count() < 12 {
@@ -353,11 +413,13 @@ pub async fn telegram_chats(repo: String, api_id: Option<i32>) -> CmdResult<Vec<
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrateReq {
-    /// `local` ou `telegram`.
+    /// `local`, `telegram`, `s3` ou `webdav`.
     backend: String,
     path: Option<String>,
     api_id: Option<i32>,
     target: Option<String>,
+    s3: Option<S3Spec>,
+    webdav: Option<WebDavSpec>,
 }
 
 #[derive(Clone, Serialize)]
@@ -408,7 +470,10 @@ pub async fn migrate_repo(
                 .ok_or_else(|| CmdError::new("error", "informe o api_id do Telegram"))?,
             target: req.target.filter(|t| !t.trim().is_empty()).ok_or_else(|| CmdError::new("error", "escolha o chat"))?,
         },
-        other => return Err(CmdError::new("error", format!("backend desconhecido: {other}"))),
+        other => match remote_config(other, req.s3, req.webdav)? {
+            Some(cfg) => cfg,
+            None => return Err(CmdError::new("error", format!("backend desconhecido: {other}"))),
+        },
     };
     let _lock = RepoLock::acquire(&repo)?;
     let r = infinityfs_app::migrate::migrate(
@@ -445,10 +510,14 @@ pub struct OpenRepo {
     path: String,
     name: String,
     backend: String,
+    /// Pasta, destino do Telegram, bucket ou URL.
+    location: String,
     encrypted: bool,
     mount_point: Option<String>,
     closing: bool,
     files: u64,
+    versions: u64,
+    version_bytes: u64,
     logical_bytes: u64,
     stored_bytes: u64,
     unique_chunks: u64,
@@ -515,11 +584,12 @@ pub async fn status(state: State<'_, AppState>, log_after: u64) -> CmdResult<Sta
     let Some(s) = state.peek() else { return Ok(Status::default()) };
     let engine = s.vfs.engine();
     let snap = engine.activity().snapshot(log_after);
-    let (files, logical_bytes, stored_bytes, unique_chunks, last_backup) = {
+    let (st, last_backup, location) = {
         let meta = engine.meta();
         let st = meta.stats()?;
         let last = meta.get_meta_str("backup.last_created")?.and_then(|v| v.parse().ok());
-        (st.files, st.logical_bytes, st.stored_bytes, st.chunks, last)
+        let location = infinityfs_app::read_backend_config(&meta).map(|c| c.location()).unwrap_or_default();
+        (st, last, location)
     };
     let (disk_cache_bytes, disk_cache_blocks) =
         engine.disk_cache().map(|c| (c.used(), c.len() as u64)).unwrap_or_default();
@@ -529,13 +599,16 @@ pub async fn status(state: State<'_, AppState>, log_after: u64) -> CmdResult<Sta
             path: s.repo.display().to_string(),
             name: repo_name(&s.repo),
             backend: engine.backend_name().to_owned(),
+            location,
             encrypted: engine.encrypted(),
             mount_point: s.mount_point(),
             closing: s.closing.load(Ordering::Acquire),
-            files,
-            logical_bytes,
-            stored_bytes,
-            unique_chunks,
+            files: st.files,
+            versions: st.versions,
+            version_bytes: st.version_bytes,
+            logical_bytes: st.logical_bytes,
+            stored_bytes: st.stored_bytes,
+            unique_chunks: st.chunks,
             last_backup,
             disk_cache_bytes,
             disk_cache_blocks,
@@ -826,4 +899,211 @@ pub async fn clear_cache(state: State<'_, AppState>) -> CmdResult<()> {
         s.vfs.engine().activity().info("Cache em disco esvaziado.");
     }
     Ok(())
+}
+
+// ---- versões e lixeira -----------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionDto {
+    id: i64,
+    path: String,
+    size: u64,
+    modified: i64,
+    archived: i64,
+    deleted: bool,
+}
+
+impl From<VersionEntry> for VersionDto {
+    fn from(v: VersionEntry) -> Self {
+        Self { id: v.id, path: v.path, size: v.size, modified: v.modified, archived: v.archived, deleted: v.deleted }
+    }
+}
+
+#[tauri::command]
+pub async fn file_versions(state: State<'_, AppState>, path: String) -> CmdResult<Vec<VersionDto>> {
+    blocking(&state, move |s| Ok(s.vfs.engine().versions(&path)?.into_iter().map(Into::into).collect())).await
+}
+
+#[tauri::command]
+pub async fn deleted_files(state: State<'_, AppState>, prefix: String) -> CmdResult<Vec<VersionDto>> {
+    blocking(&state, move |s| Ok(s.vfs.engine().deleted_files(&prefix)?.into_iter().map(Into::into).collect())).await
+}
+
+/// Volta um arquivo a uma versão anterior (ou a grava em `dest`).
+#[tauri::command]
+pub async fn restore_version(state: State<'_, AppState>, id: i64, dest: Option<String>) -> CmdResult<()> {
+    blocking(&state, move |s| {
+        let engine = s.vfs.engine();
+        let v = engine.meta().get_version(id)?.ok_or_else(|| anyhow!("versão não encontrada"))?;
+        let target = dest.clone().unwrap_or_else(|| v.path.clone()).to_ascii_lowercase();
+        if s.vfs.upload_queue().iter().any(|(p, _)| p.to_ascii_lowercase() == target) {
+            anyhow::bail!("o arquivo está sendo enviado; tente de novo quando o envio terminar");
+        }
+        let e = engine.restore_version(id, dest.as_deref())?;
+        engine.activity().info(format!("Versão de {} restaurada em {}.", infinityfs_app::fmt_time(v.modified), e.path));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_version(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    blocking(&state, move |s| {
+        s.vfs.engine().delete_version(id)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Apaga de vez o histórico de arquivos apagados.
+#[tauri::command]
+pub async fn purge_deleted(state: State<'_, AppState>, paths: Vec<String>) -> CmdResult<u64> {
+    blocking(&state, move |s| {
+        let mut n = 0;
+        for p in &paths {
+            n += s.vfs.engine().meta().delete_versions_of(p)?;
+        }
+        s.vfs.engine().activity().info(format!("{} arquivo(s) apagado(s) de vez da lixeira.", paths.len()));
+        Ok(n)
+    })
+    .await
+}
+
+/// Baixa uma versão anterior para a pasta local `dest`, com o nome
+/// "arquivo (versão AAAA-MM-DD HHMM).ext".
+#[tauri::command]
+pub async fn download_version(state: State<'_, AppState>, id: i64, dest: String) -> CmdResult<String> {
+    let s = state.current()?;
+    let engine = Arc::clone(s.vfs.engine());
+    let v = engine.meta().get_version(id)?.ok_or_else(|| CmdError::new("error", "versão não encontrada"))?;
+    let name = files::name_of(&v.path);
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let file = format!("{stem} (versão {}){ext}", infinityfs_app::fmt_time(v.modified).replace(':', ""));
+    let out = Path::new(&dest).join(file);
+    engine.get_version_file(id, &out).await?;
+    engine.activity().info(format!("Versão de {} baixada em {}.", v.path, out.display()));
+    Ok(out.display().to_string())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyDto {
+    keep: u32,
+    max_days: u32,
+}
+
+#[tauri::command]
+pub async fn version_policy(state: State<'_, AppState>) -> CmdResult<PolicyDto> {
+    let p = state.current()?.vfs.engine().version_policy()?;
+    Ok(PolicyDto { keep: p.keep, max_days: p.max_days })
+}
+
+/// Muda a retenção; devolve quantas versões saíram.
+#[tauri::command]
+pub async fn set_version_policy(state: State<'_, AppState>, policy: PolicyDto) -> CmdResult<u64> {
+    blocking(&state, move |s| {
+        let n = s.vfs.engine().set_version_policy(VersionPolicy { keep: policy.keep, max_days: policy.max_days })?;
+        s.vfs.engine().activity().info(format!(
+            "Retenção de versões: {} por arquivo{}.",
+            policy.keep,
+            if policy.max_days > 0 { format!(", até {} dia(s)", policy.max_days) } else { String::new() }
+        ));
+        Ok(n)
+    })
+    .await
+}
+
+// ---- sincronização -----------------------------------------------------------------
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncActionDto {
+    /// `upload`, `download`, `deleteRemote`, `deleteLocal` ou `conflict`.
+    kind: &'static str,
+    rel: String,
+    size: u64,
+    /// Nome da cópia local, em conflitos.
+    kept_as: Option<String>,
+}
+
+impl From<&SyncAction> for SyncActionDto {
+    fn from(a: &SyncAction) -> Self {
+        let (kind, size, kept_as) = match a {
+            SyncAction::Upload { size, .. } => ("upload", *size, None),
+            SyncAction::Download { size, .. } => ("download", *size, None),
+            SyncAction::DeleteRemote { .. } => ("deleteRemote", 0, None),
+            SyncAction::DeleteLocal { .. } => ("deleteLocal", 0, None),
+            SyncAction::Conflict { kept_as, .. } => ("conflict", 0, Some(kept_as.clone())),
+        };
+        Self { kind, rel: a.rel().to_owned(), size, kept_as }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncResultDto {
+    actions: Vec<SyncActionDto>,
+    failures: Vec<(String, String)>,
+    unchanged: u64,
+    uploaded_bytes: u64,
+    downloaded_bytes: u64,
+}
+
+/// Sincroniza uma pasta local com a pasta `vdir` do repositório aberto. Cada
+/// ação chega também pelo evento `sync-action`.
+#[tauri::command]
+pub async fn sync_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    local: String,
+    vdir: String,
+    mode: String,
+    delete: bool,
+    dry_run: bool,
+) -> CmdResult<SyncResultDto> {
+    let s = state.current()?;
+    let mode = match mode.as_str() {
+        "twoWay" => SyncMode::TwoWay,
+        "push" => SyncMode::Push,
+        "pull" => SyncMode::Pull,
+        other => return Err(CmdError::new("error", format!("modo desconhecido: {other}"))),
+    };
+    let _busy = s.exclusive()?;
+    let engine = s.vfs.engine();
+    let activity = Arc::clone(engine.activity());
+    if !dry_run {
+        activity.info(format!("Sincronizando {local} com {vdir}…"));
+    }
+    let r = infinityfs_app::sync::sync(engine, &s.repo, Path::new(&local), &vdir, SyncOptions { mode, delete, dry_run }, |a| {
+        if !dry_run {
+            activity.info(format!("Sincronização: {}", a.describe()));
+        }
+        let _ = app.emit("sync-action", SyncActionDto::from(a));
+    })
+    .await?;
+    if !dry_run {
+        for (rel, e) in &r.failures {
+            activity.error(format!("Sincronização: falha em {rel}: {e}"));
+        }
+        activity.info(format!(
+            "Sincronização concluída: {} ação(ões), {} sem mudança{}.",
+            r.actions.len(),
+            r.unchanged,
+            if r.failures.is_empty() { String::new() } else { format!(", {} falha(s)", r.failures.len()) }
+        ));
+        if !r.actions.is_empty() {
+            let _ = infinityfs_app::backup(engine, false).await;
+        }
+    }
+    Ok(SyncResultDto {
+        actions: r.actions.iter().map(Into::into).collect(),
+        failures: r.failures,
+        unchanged: r.unchanged,
+        uploaded_bytes: r.uploaded_bytes,
+        downloaded_bytes: r.downloaded_bytes,
+    })
 }

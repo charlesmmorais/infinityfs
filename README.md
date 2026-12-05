@@ -1,14 +1,16 @@
 # InfinityFS
 
 Sistema de arquivos virtual, **criptografado** e **independente de provedor**, escrito em Rust.
-O Telegram é um dos backends de armazenamento — não o único.
+Os blocos podem ficar numa pasta/HD externo, no **Telegram**, em qualquer **S3** (AWS, Backblaze B2,
+Cloudflare R2, Wasabi, MinIO…) ou num servidor **WebDAV** (Nextcloud, ownCloud, NAS…) — e mudar de
+um para outro quando quiser.
 
-> **Status: v0.5.** **Interface gráfica** (Tauri + React) com navegador de arquivos e
-> **monitor de transferências**, linha de comando completa (envio, download, deduplicação,
-> criptografia, verificação, coleta de lixo), montagem como unidade do Windows via
-> [WinFsp](https://winfsp.dev) ou como pasta no **Linux via FUSE**, **backup cifrado do
-> índice no backend** (com o backend e a senha você reconstrói tudo) e **cache em disco +
-> pré-busca** para assistir vídeos e abrir arquivos grandes sem esperar a rede a cada bloco.
+> **Status: v1.0.** **Quatro backends** (local, Telegram, S3, WebDAV) com migração entre eles,
+> **versionamento** (versões anteriores e lixeira), **sincronização de pastas** nos dois sentidos,
+> **interface gráfica** (Tauri + React) com navegador de arquivos e monitor de transferências,
+> linha de comando completa, montagem como unidade do Windows via [WinFsp](https://winfsp.dev) ou
+> como pasta no **Linux via FUSE**, **backup cifrado do índice no backend** (com o backend e a
+> senha você reconstrói tudo) e **cache em disco + pré-busca**.
 
 ## Por que não usar só um "HD ilimitado no Telegram"?
 
@@ -16,14 +18,16 @@ O Telegram é um dos backends de armazenamento — não o único.
   Nem o provedor nem quem invadir a conta consegue ler o conteúdo, e os nomes dos blocos são HMACs,
   então também não dá para descobrir se você guarda um arquivo conhecido.
 - **Integridade verificada**: cada bloco é autenticado e conferido por SHA-256; trocar ou corromper um bloco é detectado.
-- **Provedor plugável**: o motor só conhece o trait `StorageBackend`. Se o Telegram mudar as regras, troca-se o backend.
+- **Provedor plugável**: o motor só conhece o trait `StorageBackend`. Se o Telegram mudar as regras, troca-se o backend:
+  `migrate` copia tudo para um bucket S3, uma pasta WebDAV ou um HD, sem decifrar nada.
+- **Nada se perde por engano**: arquivos substituídos ou apagados viram versões anteriores, recuperáveis.
 - **Código aberto**: nada de executável de terceiros com acesso à sua conta.
 
 ## Como funciona
 
 ```
 arquivo ──► blocos de N MiB ──► SHA-256 (deduplicação) ──► zstd ──► AES-256-GCM ──► backend
-                                     │                                                (Telegram, disco local, …)
+                                     │                                                (disco, Telegram, S3, WebDAV)
                                      └──► índice SQLite local (pastas, arquivos → blocos)
 ```
 
@@ -79,9 +83,9 @@ O backend nunca vê nomes de arquivos: o snapshot é cifrado como qualquer outro
 | Crate | Conteúdo |
 | --- | --- |
 | `infinityfs-core` | Motor: codec (zstd + AES-GCM), chaves (scrypt), índice SQLite com pastas, deduplicação, cache, verificação, GC, lock do repositório |
-| `infinityfs-backends` | `LocalBackend` (pasta/HD externo/NAS) e `TelegramBackend` (MTProto via [grammers]) |
+| `infinityfs-backends` | `LocalBackend` (pasta/HD externo/NAS), `TelegramBackend` (MTProto via [grammers]), `S3Backend` (assinatura SigV4 própria) e `WebDavBackend` (HTTP via reqwest + rustls) |
 | `infinityfs-vfs` | Sistema de arquivos virtual: camada portátil (`Vfs`, testável sem WinFsp/FUSE) + adaptadores WinFsp (Windows) e FUSE (Linux) |
-| `infinityfs-app` | Lógica de aplicação compartilhada pela CLI e pela interface: criar/abrir repositórios, backend, cache, montagem, backup periódico |
+| `infinityfs-app` | Lógica de aplicação compartilhada pela CLI e pela interface: criar/abrir repositórios, backend, cache, montagem, backup periódico, migração e sincronização |
 | `infinityfs-cli` | Binário `infinityfs` |
 | `infinityfs-gui` | Interface gráfica (binário `infinityfs-gui`): backend Tauri em `src-tauri/`, frontend React + TypeScript em `src/` |
 
@@ -106,8 +110,9 @@ sudo apt install build-essential fuse3
 cargo build --release      # binário em target/release/infinityfs
 ```
 
-Para compilar sem a unidade virtual (dispensa a libclang) ou sem o Telegram, escolha as *features*:
-`cargo build --release -p infinityfs-cli --no-default-features --features telegram`.
+Para compilar sem a unidade virtual (dispensa a libclang), sem o Telegram ou sem S3/WebDAV, escolha
+as *features* (`telegram`, `http`, `mount`):
+`cargo build --release -p infinityfs-cli --no-default-features --features telegram,http`.
 
 ### Interface gráfica
 
@@ -130,15 +135,18 @@ Abra o **InfinityFS** (`infinityfs-gui`). A tela inicial lista os repositórios 
 (`%APPDATA%\InfinityFS\…` ou `~/.local/share/InfinityFS/…`) e os que você adicionar com
 **Adicionar existente**. Por ela você:
 
-- **cria repositórios** (pasta local/HD externo ou Telegram, com ou sem criptografia) e faz o
+- **cria repositórios** (pasta local/HD externo, Telegram, S3 ou WebDAV, com ou sem criptografia) e faz o
   **login no Telegram** (telefone, código e senha de duas etapas) sem usar o terminal;
 - **abre** um repositório com a senha e navega pelos arquivos: enviar arquivos e pastas (botões ou
   **arrastando do Explorer**), baixar, criar pasta, renomear e apagar;
+- mostra as **versões** de um arquivo (duplo clique) para baixar ou restaurar uma delas, e recupera
+  arquivos apagados na **lixeira**;
+- **sincroniza uma pasta** do computador com uma pasta do repositório (pode simular antes);
 - **monta** o repositório como unidade (escolhendo a letra) ou como pasta, com um clique;
 - acompanha o **monitor de transferências**: velocidade de envio/recebimento em tempo real
   (gráfico dos últimos 90 s), envios e downloads em andamento com progresso e tempo restante, fila
   de envio, deduplicação, acertos de cache e o registro de eventos;
-- em **Manutenção**: verifica a integridade, libera espaço (GC), esvazia o cache em disco e envia
+- em **Manutenção**: verifica a integridade, ajusta a retenção de versões, libera espaço (GC), esvazia o cache em disco e envia
   o backup do índice.
 
 Ao fechar a janela com um repositório aberto, a interface desmonta a unidade, espera os envios
@@ -184,6 +192,76 @@ Canais públicos (`@nome`) também funcionam, mas qualquer pessoa que achar o no
 blocos (cifrados). Num repositório novo, crie com `--target me`, faça o login e use `migrate` para
 o canal (instantâneo com o repositório vazio).
 
+### Backend S3 (AWS, Backblaze B2, Cloudflare R2, Wasabi, MinIO…)
+
+Crie um bucket e uma chave de acesso restrita a ele no painel do provedor:
+
+```powershell
+$env:AWS_ACCESS_KEY_ID = "..."
+$env:AWS_SECRET_ACCESS_KEY = "..."
+infinityfs init --backend s3 --bucket meu-bucket --region sa-east-1                     # AWS
+infinityfs init --backend s3 --bucket meu-bucket --endpoint https://s3.us-west-004.backblazeb2.com --region us-west-004
+infinityfs init --backend s3 --bucket meu-bucket --endpoint https://<conta>.r2.cloudflarestorage.com --region auto
+infinityfs init --backend s3 --bucket meu-bucket --endpoint http://nas.local:9000        # MinIO
+```
+
+`--prefix pasta` guarda tudo numa pasta do bucket (vários repositórios no mesmo bucket). Com
+`--endpoint`, o bucket vai no caminho da URL (`servidor/bucket`), o que funciona em todos os
+compatíveis; `--virtual-hosted` usa `bucket.servidor`. Sem `--secret-key`, a chave é pedida.
+
+### Backend WebDAV (Nextcloud, ownCloud, Synology/QNAP, Koofr…)
+
+```powershell
+infinityfs init --backend webdav --url https://nuvem.exemplo.com/remote.php/dav/files/ana/InfinityFS --user ana
+```
+
+A senha é pedida (ou `INFINITYFS_WEBDAV_PASSWORD`); no Nextcloud prefira uma **senha de app**
+(Configurações → Segurança). A pasta e as subpastas são criadas se não existirem.
+
+No S3 e no WebDAV, `init` (e `migrate`) grava, lê e apaga um objeto de teste antes de continuar,
+para falhar logo se a chave, a senha ou as permissões estiverem erradas. As credenciais ficam no
+índice local (como a sessão do Telegram) e **não vão para o backup do índice**: num `restore`,
+informe-as de novo.
+
+### Versões e lixeira
+
+Quando um arquivo é **substituído** (por `put`, pela unidade montada, pela sincronização…) ou
+**apagado**, a versão anterior fica guardada — e como os blocos são endereçados pelo conteúdo, ela
+só custa os blocos que mudaram. Por padrão ficam as **10 versões** mais recentes de cada arquivo
+(`--keep 0` desliga), opcionalmente só as dos últimos *N* dias. Arquivos vazios e regravações com o
+mesmo conteúdo não geram versão. O histórico acompanha pastas renomeadas; o de um arquivo renomeado
+sozinho fica no caminho antigo (editores como o Word salvam renomeando o original).
+
+```powershell
+infinityfs versions list /docs/contrato.docx        # versões anteriores, com id
+infinityfs versions get 42 C:\Temp\                  # baixa a versão 42
+infinityfs versions restore 42                       # volta o arquivo para ela (a atual vira versão)
+infinityfs versions restore 42 --to "/docs/contrato (antigo).docx"
+infinityfs trash                                     # arquivos apagados recuperáveis
+infinityfs versions policy --keep 20 --max-days 90   # retenção
+infinityfs trash --empty; infinityfs gc              # apaga de vez e libera o espaço
+```
+
+### Sincronizando pastas
+
+```powershell
+infinityfs sync C:\Users\eu\Documentos /Documentos              # nos dois sentidos
+infinityfs sync C:\Users\eu\Documentos /Documentos --dry-run    # só mostra o que faria
+infinityfs sync D:\Fotos /Fotos --mode push --delete            # espelho: o computador manda
+infinityfs sync C:\Trabalho /Trabalho --every 300               # repete a cada 5 min até Ctrl+C
+```
+
+A sincronização compara os dois lados com o estado da última execução (em `<repo>\sync\`):
+
+- **`two-way`** (padrão): mudanças dos dois lados vão para o outro, inclusive exclusões. Se o mesmo
+  arquivo mudou dos dois lados, nada se perde: a cópia local vira
+  `nome (conflito AAAA-MM-DD HHMM).ext` e as duas versões ficam nos dois lados.
+- **`push`** / **`pull`**: um lado manda; com `--delete`, o destino vira espelho da origem.
+
+Arquivos locais só são relidos se o tamanho ou a data mudaram. O que a sincronização substitui ou
+apaga no repositório continua recuperável em versões e na lixeira. Em outro computador, o mesmo
+comando traz tudo e passa a sincronizar — o repositório funciona como uma pasta na nuvem, cifrada.
+
 ### Mudando o destino (migração)
 
 `migrate` move o repositório para outro destino — outro chat do Telegram, outra pasta ou outro
@@ -192,6 +270,7 @@ backend — copiando os blocos exatamente como estão (cifrados; não é preciso
 ```powershell
 infinityfs migrate --backend telegram --target=-1001234567890   # Mensagens Salvas → canal privado
 infinityfs migrate --backend local --path E:\InfinityBlocks       # Telegram → HD externo
+infinityfs migrate --backend s3 --bucket meu-bucket --endpoint https://s3.us-west-004.backblazeb2.com --region us-west-004
 infinityfs migrate --backend telegram --api-id 123456 --target=-100…  # pasta → Telegram (faça antes `login --api-id …`)
 ```
 
@@ -252,6 +331,10 @@ Só é preciso o backend e a senha:
 # Backend local (ex.: HD externo que agora aparece como E:)
 infinityfs restore --backend local --path E:\InfinityBlocks
 
+# S3 / WebDAV: as mesmas opções do init
+infinityfs restore --backend s3 --bucket meu-bucket --region sa-east-1
+infinityfs restore --backend webdav --url https://nuvem.exemplo.com/remote.php/dav/files/ana/InfinityFS --user ana
+
 # Telegram: o primeiro comando salva a configuração; faça login e repita
 infinityfs restore --backend telegram --api-id 123456 --target me
 infinityfs login --phone +5561999999999
@@ -274,8 +357,11 @@ Alterações feitas depois do último backup não estarão no índice restaurado
 | `ls [prefixo] [-l]` | Lista arquivos |
 | `mv <origem> <destino>` | Renomeia/move (só metadados) |
 | `mkdir <caminho>` | Cria uma pasta |
-| `rm <caminhos…>` | Remove do índice |
-| `gc` | Apaga do backend os blocos que nenhum arquivo usa mais |
+| `rm <caminhos…>` | Remove do índice (vai para a lixeira) |
+| `sync <pasta> [/pasta] [--mode two-way\|push\|pull] [--delete] [--dry-run] [--every s]` | Sincroniza uma pasta local com uma do repositório |
+| `versions list\|get\|restore\|rm\|policy` | Versões anteriores de arquivos e retenção |
+| `trash [prefixo] [--empty]` | Arquivos apagados recuperáveis |
+| `gc` | Apaga do backend os blocos que nenhum arquivo nem versão usa mais |
 | `verify [prefixo]` | Baixa e confere todos os blocos |
 | `info` | Estatísticas e economia por deduplicação/compressão |
 | `mount [T: \| pasta] [opções de cache]` | Monta como unidade do Windows (WinFsp) ou pasta no Linux (FUSE) |
@@ -287,7 +373,8 @@ A opção global `--no-backup` desliga o backup automático num comando.
 
 Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPDATA%\InfinityFS\default`),
 `INFINITYFS_PASSPHRASE` (evita o prompt de senha — cuidado em máquinas compartilhadas),
-`TG_API_ID`, `TG_API_HASH`.
+`TG_API_ID`, `TG_API_HASH`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`,
+`INFINITYFS_WEBDAV_USER`, `INFINITYFS_WEBDAV_PASSWORD`.
 
 ## ⚠️ Cuidados
 
@@ -297,7 +384,11 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
   (`staging`) até serem enviados.
 - O cabeçalho do manifesto expõe ao provedor o sal do scrypt e os parâmetros do repositório (não são
   segredos) e o tamanho aproximado do índice.
-- **`telegram.session` dá acesso total à sua conta do Telegram.** Proteja essa pasta.
+- **`telegram.session` dá acesso total à sua conta do Telegram.** Proteja essa pasta. Pelo mesmo
+  motivo, use no S3/WebDAV uma chave ou senha de app **restrita** ao bucket/pasta: ela fica no índice
+  local (não vai para o backup do índice).
+- Versões guardam o conteúdo anterior dos arquivos: apagar um arquivo **não** apaga os dados dele
+  até a versão sair da retenção (ou `trash --empty`) e o `gc` rodar.
 - O índice local e a pasta `staging` (arquivos em edição ou aguardando envio) ficam **em texto claro**
   no seu disco; os blocos no backend e no cache em disco são cifrados. Use BitLocker/LUKS se o
   computador for compartilhado.
@@ -316,7 +407,7 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 | v0.3 | Backup cifrado do índice no backend (automático, 3 snapshots) e reconstrução a partir dele | ✅ |
 | v0.4 | Cache em disco (cifrado), pré-busca para streaming, FUSE no Linux | ✅ |
 | v0.5 | Interface gráfica (Tauri + React) e monitor de transferências | ✅ |
-| v1.0 | Múltiplos backends (S3, WebDAV), sincronização e versionamento | |
+| v1.0 | Múltiplos backends (S3, WebDAV), sincronização e versionamento | ✅ |
 
 ## Testes
 
@@ -329,6 +420,13 @@ A lógica da unidade virtual (`infinityfs-vfs/tests`) é testada sem WinFsp nem 
 Actions) roda os testes no Windows e no Linux, compila a interface gráfica nos dois sistemas e faz uma **montagem FUSE de verdade** no Linux
 (`scripts/fuse-smoke.sh`): copia, edita, renomeia e apaga arquivos pela pasta montada, remonta e
 confere o conteúdo — inclusive lendo só do cache em disco, com o backend fora do ar.
+
+Os backends S3 e WebDAV são testados contra um servidor falso embutido nos testes (que confere a
+assinatura SigV4 e as regras do WebDAV) e, na CI, contra servidores reais (`rclone serve s3` e
+`rclone serve webdav`). Para testar contra o seu:
+`INFINITYFS_TEST_S3="https://endpoint|bucket|chave|segredo"` ou
+`INFINITYFS_TEST_WEBDAV="https://servidor/pasta|usuário|senha"` e
+`cargo test -p infinityfs-backends --test http_backends`.
 
 ## Licença
 

@@ -1,13 +1,15 @@
-// Mudar o destino dos blocos: outro chat do Telegram (ex.: um canal privado)
-// ou outra pasta. Copia tudo e só troca o destino no final.
+// Mudar o destino dos blocos: outro chat do Telegram (ex.: um canal privado),
+// outra pasta, um bucket S3 ou uma pasta WebDAV. Copia tudo e só troca o
+// destino no final.
 
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, Chat, errorCode, errorMessage, human, MigrateResult, RepoInfo } from "./api";
+import { api, backendLabel, BackendKind, Chat, errorCode, errorMessage, human, MigrateResult, RepoInfo } from "./api";
+import { emptyS3, emptyWebDav, S3Fields, s3Problem, WebDavFields, webDavProblem } from "./RemoteFields";
 import { Modal, Progress, Spinner } from "./ui";
 
-type Kind = "telegram" | "local";
+type Kind = BackendKind;
 
 export default function MigrateDialog(props: {
   repo: RepoInfo;
@@ -16,7 +18,9 @@ export default function MigrateDialog(props: {
 }) {
   const { repo } = props;
   const isTelegram = repo.backend === "telegram";
-  const [kind, setKind] = useState<Kind>("telegram");
+  const [kind, setKind] = useState<Kind>(isTelegram ? "telegram" : "s3");
+  const [s3, setS3] = useState(emptyS3);
+  const [webdav, setWebdav] = useState(emptyWebDav);
   const [apiId, setApiId] = useState("");
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [loadingChats, setLoadingChats] = useState(false);
@@ -58,6 +62,8 @@ export default function MigrateDialog(props: {
   const current = repo.location ?? "";
   const problem = (() => {
     if (kind === "local") return path ? null : "Escolha a nova pasta dos blocos.";
+    if (kind === "s3") return s3Problem(s3) ?? (repo.encrypted && !pass ? "Informe a senha do repositório." : null);
+    if (kind === "webdav") return webDavProblem(webdav) ?? (repo.encrypted && !pass ? "Informe a senha do repositório." : null);
     if (!isTelegram && apiIdNum === undefined) return "Informe o api_id do Telegram.";
     if (!target) return "Escolha o chat de destino.";
     if (isTelegram && target === current) return "O repositório já usa esse chat.";
@@ -72,7 +78,13 @@ export default function MigrateDialog(props: {
     try {
       const r = await api.migrateRepo(
         repo.path,
-        kind === "local" ? { backend: "local", path } : { backend: "telegram", target, apiId: apiIdNum },
+        kind === "local"
+          ? { backend: "local", path }
+          : kind === "s3"
+            ? { backend: "s3", s3 }
+            : kind === "webdav"
+              ? { backend: "webdav", webdav }
+              : { backend: "telegram", target, apiId: apiIdNum },
         repo.encrypted ? pass : null,
         deleteOld,
       );
@@ -129,14 +141,20 @@ export default function MigrateDialog(props: {
       }
     >
       <p className="muted small">
-        Atual: {repo.backend === "telegram" ? "Telegram" : "pasta"} — {current === "me" ? "Mensagens Salvas" : current}
+        Atual: {backendLabel(repo.backend)} — {current === "me" ? "Mensagens Salvas" : current}
       </p>
       <div className="segmented">
         <button className={kind === "telegram" ? "on" : ""} disabled={running} onClick={() => setKind("telegram")}>
           Chat do Telegram
         </button>
         <button className={kind === "local" ? "on" : ""} disabled={running} onClick={() => setKind("local")}>
-          Pasta local / disco externo
+          Pasta / disco
+        </button>
+        <button className={kind === "s3" ? "on" : ""} disabled={running} onClick={() => setKind("s3")}>
+          S3
+        </button>
+        <button className={kind === "webdav" ? "on" : ""} disabled={running} onClick={() => setKind("webdav")}>
+          WebDAV
         </button>
       </div>
 
@@ -192,6 +210,10 @@ export default function MigrateDialog(props: {
             )
           )}
         </>
+      ) : kind === "s3" ? (
+        <S3Fields value={s3} onChange={setS3} disabled={running} />
+      ) : kind === "webdav" ? (
+        <WebDavFields value={webdav} onChange={setWebdav} disabled={running} />
       ) : (
         <label>
           Nova pasta dos blocos
@@ -220,8 +242,9 @@ export default function MigrateDialog(props: {
         Depois de concluir, apagar os blocos e backups do destino antigo
       </label>
       <p className="muted small">
-        Entre chats do Telegram os blocos são encaminhados (rápido, sem baixar nada). Se for interrompida, a migração continua
-        de onde parou na próxima vez; até terminar, o repositório segue usando o destino atual.
+        Entre chats do Telegram os blocos são encaminhados (rápido, sem baixar nada); nos demais casos cada bloco é baixado
+        e reenviado como está (cifrado). Se for interrompida, a migração continua de onde parou na próxima vez; até
+        terminar, o repositório segue usando o destino atual.
       </p>
 
       {running && (

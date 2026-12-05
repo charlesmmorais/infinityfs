@@ -124,7 +124,7 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
                   </dd>
                   <dt>No backend</dt>
                   <dd>{human(r.storedBytes)}</dd>
-                  <dt>{r.backend === "telegram" ? "Destino" : "Blocos"}</dt>
+                  <dt>{r.backend === "local" ? "Blocos" : "Destino"}</dt>
                   <dd className="ellipsis" title={r.location ?? ""}>
                     {r.location ?? "—"}
                   </dd>

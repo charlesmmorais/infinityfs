@@ -21,10 +21,13 @@ export interface OpenRepo {
   path: string;
   name: string;
   backend: string;
+  location: string;
   encrypted: boolean;
   mountPoint: string | null;
   closing: boolean;
   files: number;
+  versions: number;
+  versionBytes: number;
   logicalBytes: number;
   storedBytes: number;
   uniqueChunks: number;
@@ -77,13 +80,64 @@ export interface Entry {
   uploading: boolean;
 }
 
+export type BackendKind = "local" | "telegram" | "s3" | "webdav";
+
+export interface S3Spec {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  pathStyle: boolean;
+  accessKey: string;
+  secretKey: string;
+}
+
+export interface WebDavSpec {
+  url: string;
+  username: string;
+  password: string;
+}
+
 export interface NewRepo {
   name: string;
-  backend: "local" | "telegram";
+  backend: BackendKind;
   blocksPath?: string;
   apiId?: number;
   target?: string;
+  s3?: S3Spec;
+  webdav?: WebDavSpec;
   passphrase: string | null;
+}
+
+export interface Version {
+  id: number;
+  path: string;
+  size: number;
+  modified: number;
+  archived: number;
+  deleted: boolean;
+}
+
+export interface VersionPolicy {
+  keep: number;
+  maxDays: number;
+}
+
+export type SyncMode = "twoWay" | "push" | "pull";
+
+export interface SyncActionInfo {
+  kind: "upload" | "download" | "deleteRemote" | "deleteLocal" | "conflict";
+  rel: string;
+  size: number;
+  keptAs: string | null;
+}
+
+export interface SyncResult {
+  actions: SyncActionInfo[];
+  failures: [string, string][];
+  unchanged: number;
+  uploadedBytes: number;
+  downloadedBytes: number;
 }
 
 export interface VerifyResult {
@@ -102,10 +156,12 @@ export interface Chat {
 }
 
 export interface MigrateReq {
-  backend: "local" | "telegram";
+  backend: BackendKind;
   path?: string;
   apiId?: number;
   target?: string;
+  s3?: S3Spec;
+  webdav?: WebDavSpec;
 }
 
 export interface MigrateResult {
@@ -165,6 +221,16 @@ export const api = {
   verify: () => invoke<VerifyResult>("verify"),
   gc: () => invoke<[number, number]>("gc"),
   clearCache: () => invoke<void>("clear_cache"),
+  fileVersions: (path: string) => invoke<Version[]>("file_versions", { path }),
+  deletedFiles: (prefix: string) => invoke<Version[]>("deleted_files", { prefix }),
+  restoreVersion: (id: number, dest: string | null) => invoke<void>("restore_version", { id, dest }),
+  deleteVersion: (id: number) => invoke<void>("delete_version", { id }),
+  purgeDeleted: (paths: string[]) => invoke<number>("purge_deleted", { paths }),
+  downloadVersion: (id: number, dest: string) => invoke<string>("download_version", { id, dest }),
+  versionPolicy: () => invoke<VersionPolicy>("version_policy"),
+  setVersionPolicy: (policy: VersionPolicy) => invoke<number>("set_version_policy", { policy }),
+  syncFolder: (local: string, vdir: string, mode: SyncMode, del: boolean, dryRun: boolean) =>
+    invoke<SyncResult>("sync_folder", { local, vdir, mode, delete: del, dryRun }),
 };
 
 // ---- formatação ----------------------------------------------------------------
@@ -206,5 +272,11 @@ export function parentPath(path: string): string {
 export function backendLabel(b: string | null | undefined): string {
   if (b === "local") return "Pasta local";
   if (b === "telegram") return "Telegram";
+  if (b === "s3") return "S3";
+  if (b === "webdav") return "WebDAV";
   return b ?? "desconhecido";
+}
+
+export function fileName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
 }

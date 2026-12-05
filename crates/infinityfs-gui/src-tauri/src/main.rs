@@ -47,6 +47,15 @@ fn main() {
             commands::verify,
             commands::gc,
             commands::clear_cache,
+            commands::file_versions,
+            commands::deleted_files,
+            commands::restore_version,
+            commands::delete_version,
+            commands::purge_deleted,
+            commands::download_version,
+            commands::version_policy,
+            commands::set_version_policy,
+            commands::sync_folder,
         ])
         .on_window_event(|window, event| {
             // Com um repositório aberto, o frontend conduz o fechamento

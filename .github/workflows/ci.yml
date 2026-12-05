@@ -27,6 +27,19 @@ jobs:
         run: cargo clippy --workspace --exclude infinityfs-gui --all-targets -- -D warnings
       - name: Testes
         run: cargo test --workspace --exclude infinityfs-gui
+      - name: Servidores S3 e WebDAV de teste (rclone)
+        run: |
+          mkdir -p "$RUNNER_TEMP/s3/bucket" "$RUNNER_TEMP/dav"
+          docker run -d --name s3 -p 9000:9000 -v "$RUNNER_TEMP/s3:/data" rclone/rclone             serve s3 --addr :9000 --auth-key ak,sk /data
+          docker run -d --name dav -p 8080:8080 -v "$RUNNER_TEMP/dav:/data" rclone/rclone             serve webdav --addr :8080 --user u --pass p /data
+          for port in 9000 8080; do
+            for i in $(seq 30); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 1; done
+          done
+      - name: Backends S3 e WebDAV contra servidores reais
+        env:
+          INFINITYFS_TEST_S3: http://127.0.0.1:9000|bucket|ak|sk
+          INFINITYFS_TEST_WEBDAV: http://127.0.0.1:8080/infinityfs|u|p
+        run: cargo test -p infinityfs-backends --test http_backends -- --nocapture
       - name: Compilar a CLI
         run: cargo build -p infinityfs-cli
       - name: Montagem FUSE de verdade

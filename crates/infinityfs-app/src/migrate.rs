@@ -48,6 +48,13 @@ pub fn describe(cfg: &BackendConfig) -> Result<String> {
         }
         #[cfg(not(feature = "telegram"))]
         BackendConfig::Telegram { target, .. } => format!("telegram:{target}"),
+        BackendConfig::S3(c) => format!(
+            "s3:{}/{}/{}",
+            c.endpoint.as_deref().unwrap_or("aws").trim().trim_end_matches('/'),
+            c.bucket.trim(),
+            c.prefix.trim_matches('/')
+        ),
+        BackendConfig::WebDav(c) => format!("webdav:{}", c.url.trim().trim_end_matches('/')),
     })
 }
 
@@ -130,6 +137,7 @@ pub async fn migrate(
         _ => {
             let src = build_backend(repo, &old_cfg, true).await?;
             let dst = build_backend(repo, new_cfg, true).await?;
+            crate::probe_backend(new_cfg, dst.as_ref()).await?;
             for c in &pending {
                 let blob = src.get(&c.backend_ref).await?;
                 let size = blob.len() as u64;

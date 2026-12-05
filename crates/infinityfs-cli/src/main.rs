@@ -5,13 +5,17 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use infinityfs_app::{default_repo, human, BackendConfig, TelegramNotAuthorized, CACHE_DIR, DB_FILE, MACHINE_KEYS};
+use infinityfs_app::sync::{SyncAction, SyncMode, SyncOptions};
+use infinityfs_app::{
+    default_repo, fmt_time, human, BackendConfig, S3Settings, TelegramNotAuthorized, WebDavSettings, CACHE_DIR, DB_FILE,
+    MACHINE_KEYS,
+};
 #[cfg(feature = "telegram")]
 use infinityfs_app::SESSION_FILE;
 use infinityfs_core::engine::DEFAULT_CHUNK_SIZE;
 use infinityfs_core::{
     normalize_path, restore_index, BackupOutcome, Engine, EngineOptions, Error as CoreError, MetadataStore, RepoLock,
-    StorageBackend,
+    StorageBackend, VersionPolicy,
 };
 
 #[derive(Parser)]
@@ -34,6 +38,98 @@ enum BackendKind {
     Local,
     #[cfg(feature = "telegram")]
     Telegram,
+    /// AWS S3 ou compatível (Backblaze B2, Cloudflare R2, MinIO, Wasabi…).
+    #[cfg(feature = "http")]
+    S3,
+    /// WebDAV (Nextcloud, ownCloud, NAS…).
+    #[cfg(feature = "http")]
+    Webdav,
+}
+
+/// Onde ficam os blocos. Cada backend usa só as opções marcadas com o nome dele.
+#[derive(clap::Args, Default)]
+struct BackendArgs {
+    /// [local] Pasta dos blocos.
+    #[arg(long)]
+    path: Option<PathBuf>,
+    /// [telegram] api_id obtido em https://my.telegram.org.
+    #[arg(long, env = "TG_API_ID")]
+    api_id: Option<i32>,
+    /// [telegram] Destino: "me" (Mensagens Salvas), "@canal" ou o id de um canal
+    /// privado (veja `telegram-chats`).
+    #[arg(long, allow_hyphen_values = true)]
+    target: Option<String>,
+    /// [s3] Nome do bucket.
+    #[arg(long)]
+    bucket: Option<String>,
+    /// [s3] URL do serviço compatível (ex.: https://s3.us-west-004.backblazeb2.com,
+    /// https://<conta>.r2.cloudflarestorage.com, http://localhost:9000). Omita para a AWS.
+    #[arg(long)]
+    endpoint: Option<String>,
+    /// [s3] Região (padrão us-east-1; no R2 use "auto").
+    #[arg(long, env = "AWS_REGION")]
+    region: Option<String>,
+    /// [s3] Pasta dentro do bucket.
+    #[arg(long)]
+    prefix: Option<String>,
+    /// [s3] Endereça o bucket pelo nome do host (bucket.servidor) em vez do caminho
+    /// (servidor/bucket). O padrão é pelo caminho quando há --endpoint.
+    #[arg(long)]
+    virtual_hosted: bool,
+    /// [s3] Chave de acesso (access key id).
+    #[arg(long, env = "AWS_ACCESS_KEY_ID", hide_env_values = true)]
+    access_key: Option<String>,
+    /// [s3] Chave secreta (se omitida, é pedida).
+    #[arg(long, env = "AWS_SECRET_ACCESS_KEY", hide_env_values = true)]
+    secret_key: Option<String>,
+    /// [webdav] URL da pasta, ex.: https://nuvem.exemplo.com/remote.php/dav/files/ana/InfinityFS.
+    #[arg(long)]
+    url: Option<String>,
+    /// [webdav] Usuário.
+    #[arg(long, env = "INFINITYFS_WEBDAV_USER")]
+    user: Option<String>,
+    /// [webdav] Senha ou senha de app (se omitida, é pedida).
+    #[arg(long, env = "INFINITYFS_WEBDAV_PASSWORD", hide_env_values = true)]
+    password: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SyncModeArg {
+    /// Mudanças dos dois lados vão para o outro (inclusive exclusões).
+    TwoWay,
+    /// Só envia: a pasta local manda.
+    Push,
+    /// Só baixa: o repositório manda.
+    Pull,
+}
+
+#[derive(Subcommand)]
+enum VersionsCmd {
+    /// Lista as versões anteriores de um arquivo.
+    List { vpath: String },
+    /// Baixa uma versão anterior para um arquivo local.
+    Get { id: i64, local: PathBuf },
+    /// Volta o arquivo a uma versão anterior (o conteúdo atual vira uma versão).
+    Restore {
+        id: i64,
+        /// Grava a versão neste caminho em vez de substituir o arquivo.
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// Apaga versões (os blocos saem do backend no próximo `gc`).
+    Rm {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
+    /// Mostra ou muda quantas versões guardar.
+    Policy {
+        /// Versões por arquivo (0 desliga o versionamento e apaga o histórico).
+        #[arg(long)]
+        keep: Option<u32>,
+        /// Apaga versões mais velhas que isto, em dias (0 = sem limite).
+        #[arg(long)]
+        max_days: Option<u32>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -42,16 +138,8 @@ enum Cmd {
     Init {
         #[arg(long, value_enum)]
         backend: BackendKind,
-        /// [local] Pasta onde os blocos serão guardados.
-        #[arg(long)]
-        path: Option<PathBuf>,
-        /// [telegram] api_id obtido em https://my.telegram.org.
-        #[arg(long, env = "TG_API_ID")]
-        api_id: Option<i32>,
-        /// [telegram] Destino: "me" (Mensagens Salvas), "@canal" ou o id de um canal
-        /// privado (veja `telegram-chats`).
-        #[arg(long, default_value = "me", allow_hyphen_values = true)]
-        target: String,
+        #[command(flatten)]
+        at: BackendArgs,
         /// Tamanho dos blocos em MiB.
         #[arg(long, default_value_t = (DEFAULT_CHUNK_SIZE / 1024 / 1024) as u32)]
         chunk_mib: u32,
@@ -127,16 +215,8 @@ enum Cmd {
         /// Backend onde estão os dados. Pode ser omitido ao repetir o comando após o `login`.
         #[arg(long, value_enum)]
         backend: Option<BackendKind>,
-        /// [local] Pasta onde estão os blocos.
-        #[arg(long)]
-        path: Option<PathBuf>,
-        /// [telegram] api_id obtido em https://my.telegram.org.
-        #[arg(long, env = "TG_API_ID")]
-        api_id: Option<i32>,
-        /// [telegram] Destino: "me" (Mensagens Salvas), "@canal" ou o id de um canal
-        /// privado (veja `telegram-chats`).
-        #[arg(long, default_value = "me", allow_hyphen_values = true)]
-        target: String,
+        #[command(flatten)]
+        at: BackendArgs,
         /// Substitui um índice existente (o atual é renomeado para index.db.bak-<data>).
         #[arg(long)]
         force: bool,
@@ -170,18 +250,42 @@ enum Cmd {
     Migrate {
         #[arg(long, value_enum)]
         backend: BackendKind,
-        /// [local] Nova pasta dos blocos.
-        #[arg(long)]
-        path: Option<PathBuf>,
-        /// [telegram] api_id (padrão: o atual, se o repositório já usa o Telegram).
-        #[arg(long, env = "TG_API_ID")]
-        api_id: Option<i32>,
-        /// [telegram] Novo destino: id do canal privado, "@canal" ou "me".
-        #[arg(long, allow_hyphen_values = true)]
-        target: Option<String>,
+        #[command(flatten)]
+        at: BackendArgs,
         /// Depois de concluir, apaga do destino antigo os blocos e os backups do índice.
         #[arg(long)]
         delete_old: bool,
+    },
+    /// Sincroniza uma pasta local com uma pasta do repositório.
+    Sync {
+        /// Pasta local.
+        local: PathBuf,
+        /// Pasta do repositório (padrão: /<nome da pasta local>).
+        vdir: Option<String>,
+        #[arg(long, value_enum, default_value = "two-way")]
+        mode: SyncModeArg,
+        /// [push/pull] Apaga no destino o que não existe na origem.
+        #[arg(long)]
+        delete: bool,
+        /// Só mostra o que seria feito.
+        #[arg(long)]
+        dry_run: bool,
+        /// Repete a cada N segundos, até Ctrl+C.
+        #[arg(long, value_name = "SEGUNDOS")]
+        every: Option<u64>,
+    },
+    /// Versões anteriores de arquivos (substituídos ou apagados).
+    Versions {
+        #[command(subcommand)]
+        cmd: VersionsCmd,
+    },
+    /// Lista os arquivos apagados que ainda podem ser recuperados.
+    Trash {
+        #[arg(default_value = "/")]
+        prefix: String,
+        /// Apaga de vez o histórico desses arquivos (os blocos saem no próximo `gc`).
+        #[arg(long)]
+        empty: bool,
     },
     /// Mostra ou esvazia o cache de blocos em disco.
     Cache {
@@ -218,11 +322,11 @@ async fn run(cli: Cli) -> Result<()> {
     let repo = cli.repo.unwrap_or_else(default_repo);
     let backup = !cli.no_backup;
     match cli.cmd {
-        Cmd::Init { backend, path, api_id, target, chunk_mib, compression, no_encryption } => {
+        Cmd::Init { backend, at, chunk_mib, compression, no_encryption } => {
             if infinityfs_app::summarize(&repo).is_ok_and(|s| s.initialized) {
                 bail!("já existe um repositório em {}", repo.display());
             }
-            let cfg = backend_config(backend, path, api_id, &target)?;
+            let cfg = backend_config(backend, at)?;
             let passphrase = if no_encryption {
                 eprintln!("aviso: repositório SEM criptografia — o provedor poderá ler seus arquivos.");
                 None
@@ -351,7 +455,11 @@ async fn run(cli: Cli) -> Result<()> {
                     eprintln!("não encontrado: {v}");
                 }
             }
-            println!("Rode `infinityfs gc` para liberar os blocos no backend.");
+            if engine.version_policy()?.keep > 0 {
+                println!("Os arquivos removidos podem ser recuperados com `infinityfs trash` enquanto a retenção de versões permitir.");
+            } else {
+                println!("Rode `infinityfs gc` para liberar os blocos no backend.");
+            }
             auto_backup(&engine, backup).await;
         }
 
@@ -372,6 +480,11 @@ async fn run(cli: Cli) -> Result<()> {
             match backend.as_str() {
                 "local" => println!("  pasta:        {}", meta.get_meta_str("local.path")?.unwrap_or_default()),
                 "telegram" => println!("  destino:      {}", meta.get_meta_str("telegram.target")?.unwrap_or_default()),
+                "s3" | "webdav" => {
+                    if let Some(loc) = infinityfs_app::summarize(&repo)?.location {
+                        println!("  destino:      {loc}");
+                    }
+                }
                 _ => {}
             }
             println!("Criptografia:   {}", if Engine::is_encrypted(&meta)? { "AES-256-GCM" } else { "desativada" });
@@ -379,8 +492,20 @@ async fn run(cli: Cli) -> Result<()> {
             println!("Arquivos:       {} ({})", s.files, human(s.logical_bytes));
             println!("Blocos únicos:  {} ({})", s.chunks, human(s.unique_bytes));
             println!("No backend:     {}", human(s.stored_bytes));
-            if s.logical_bytes > 0 {
+            if s.logical_bytes > 0 && s.stored_bytes < s.logical_bytes {
                 println!("Economia:       {:.1}%", 100.0 * (1.0 - s.stored_bytes as f64 / s.logical_bytes as f64));
+            }
+            let policy = meta.version_policy()?;
+            if policy.keep == 0 {
+                println!("Versões:        desativado");
+            } else {
+                println!(
+                    "Versões:        {} guardada(s) ({}); até {} por arquivo{}",
+                    s.versions,
+                    human(s.version_bytes),
+                    policy.keep,
+                    if policy.max_days > 0 { format!(", por até {} dia(s)", policy.max_days) } else { String::new() }
+                );
             }
             match meta.get_meta_str("backup.last_created")? {
                 Some(ts) => {
@@ -437,8 +562,8 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
 
-        Cmd::Restore { backend, path, api_id, target, force } => {
-            restore(&repo, backend, path, api_id, &target, force).await?;
+        Cmd::Restore { backend, at, force } => {
+            restore(&repo, backend, at, force).await?;
         }
 
         #[cfg(all(windows, feature = "mount"))]
@@ -484,21 +609,17 @@ Para usar um deles: {} migrate --backend telegram --target=<id>", cmd(&repo));
             }
         }
 
-        Cmd::Migrate { backend, path, api_id, target, delete_old } => {
+        Cmd::Migrate { backend, mut at, delete_old } => {
             let _lock = RepoLock::acquire(&repo)?;
             let current = infinityfs_app::read_backend_config(&open_meta(&repo)?)?;
-            let api_id = api_id.or(match &current {
-                BackendConfig::Telegram { api_id, .. } => Some(*api_id),
-                _ => None,
-            });
-            if matches!(backend, BackendKind::Local) && path.is_none() {
-                bail!("informe a nova pasta: --path <pasta>");
+            if let BackendConfig::Telegram { api_id, .. } = &current {
+                at.api_id = at.api_id.or(Some(*api_id));
             }
             #[cfg(feature = "telegram")]
-            if matches!(backend, BackendKind::Telegram) && target.is_none() {
+            if matches!(backend, BackendKind::Telegram) && at.target.is_none() {
                 bail!("informe o destino: --target=<id> (veja `{} telegram-chats`) ou --target @canal", cmd(&repo));
             }
-            let new = backend_config(backend, path, api_id, target.as_deref().unwrap_or("me"))?;
+            let new = backend_config(backend, at)?;
             if let Some(dest) = infinityfs_app::migrate::pending_migration(&repo)? {
                 println!("Retomando a migração para {dest}.");
             }
@@ -524,6 +645,167 @@ Para usar um deles: {} migrate --backend telegram --target=<id>", cmd(&repo));
                 println!("Destino antigo: {} item(ns) apagado(s), {} falha(s).", r.deleted_old, r.delete_failures);
             } else {
                 println!("Os dados antigos continuam no destino anterior (apague-os manualmente se quiser liberar espaço).");
+            }
+        }
+
+        Cmd::Sync { local, vdir, mode, delete, dry_run, every } => {
+            let vdir = match vdir {
+                Some(v) => normalize_path(&v)?,
+                None => {
+                    let abs = std::path::absolute(&local)?;
+                    let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if name.is_empty() {
+                        bail!("informe a pasta do repositório: infinityfs sync <pasta local> /<pasta>");
+                    }
+                    normalize_path(&name)?
+                }
+            };
+            let mode = match mode {
+                SyncModeArg::TwoWay => SyncMode::TwoWay,
+                SyncModeArg::Push => SyncMode::Push,
+                SyncModeArg::Pull => SyncMode::Pull,
+            };
+            if delete && mode == SyncMode::TwoWay {
+                eprintln!("aviso: --delete só vale para --mode push/pull (no modo two-way exclusões sempre são sincronizadas).");
+            }
+            let _lock = RepoLock::acquire(&repo)?;
+            let engine = open_engine(&repo).await?;
+            let opts = SyncOptions { mode, delete, dry_run };
+            println!(
+                "Sincronizando {} {} {vdir}{}",
+                local.display(),
+                match mode {
+                    SyncMode::TwoWay => "<->",
+                    SyncMode::Push => "->",
+                    SyncMode::Pull => "<-",
+                },
+                if dry_run { " (simulação: nada será alterado)" } else { "" }
+            );
+            loop {
+                let r = infinityfs_app::sync::sync(&engine, &repo, &local, &vdir, opts, |a: &SyncAction| {
+                    println!("  {}", a.describe());
+                })
+                .await?;
+                for (rel, err) in &r.failures {
+                    eprintln!("  FALHA {rel}: {err}");
+                }
+                println!(
+                    "{} ação(ões), {} arquivo(s) sem mudança, {} enviados, {} baixados{}",
+                    r.actions.len(),
+                    r.unchanged,
+                    human(r.uploaded_bytes),
+                    human(r.downloaded_bytes),
+                    if r.failures.is_empty() { String::new() } else { format!(", {} falha(s)", r.failures.len()) }
+                );
+                if !dry_run && !r.actions.is_empty() {
+                    auto_backup(&engine, backup).await;
+                }
+                let Some(secs) = every else {
+                    if !r.failures.is_empty() {
+                        bail!("{} arquivo(s) não sincronizado(s)", r.failures.len());
+                    }
+                    break;
+                };
+                tokio::select! {
+                    _ = shutdown_signal() => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(secs.max(1))) => {}
+                }
+            }
+        }
+
+        Cmd::Versions { cmd: vcmd } => match vcmd {
+            VersionsCmd::List { vpath } => {
+                let meta = open_meta(&repo)?;
+                let vpath = normalize_path(&vpath)?;
+                if let Some(f) = meta.get_file(&vpath)? {
+                    println!("{:>6}  {:>10}  {}  versão em uso", "atual", human(f.size), fmt_time(f.modified));
+                }
+                let versions = meta.list_versions(&vpath)?;
+                for v in &versions {
+                    println!(
+                        "{:>6}  {:>10}  {}  {} em {}",
+                        v.id,
+                        human(v.size),
+                        fmt_time(v.modified),
+                        if v.deleted { "apagado" } else { "substituído" },
+                        fmt_time(v.archived)
+                    );
+                }
+                if versions.is_empty() {
+                    println!("Nenhuma versão anterior de {vpath}.");
+                } else {
+                    println!("Para voltar a uma delas: {} versions restore <id>", cmd(&repo));
+                }
+            }
+            VersionsCmd::Get { id, local } => {
+                let engine = open_engine(&repo).await?;
+                let v = engine.meta().get_version(id)?.ok_or_else(|| anyhow!("versão {id} não encontrada"))?;
+                let dest = if local.is_dir() { local.join(file_name(&v.path)) } else { local };
+                engine.get_version_file(id, &dest).await?;
+                println!("{} (versão {id}, {}) -> {}", v.path, human(v.size), dest.display());
+            }
+            VersionsCmd::Restore { id, to } => {
+                let _lock = RepoLock::acquire(&repo)?;
+                let engine = open_engine(&repo).await?;
+                let e = engine.restore_version(id, to.as_deref())?;
+                println!("{} restaurado ({}).", e.path, human(e.size));
+                auto_backup(&engine, backup).await;
+            }
+            VersionsCmd::Rm { ids } => {
+                let _lock = RepoLock::acquire(&repo)?;
+                let engine = open_engine(&repo).await?;
+                for id in ids {
+                    if engine.delete_version(id)? {
+                        println!("versão {id} apagada");
+                    } else {
+                        eprintln!("versão {id} não encontrada");
+                    }
+                }
+                println!("Rode `infinityfs gc` para liberar os blocos no backend.");
+                auto_backup(&engine, backup).await;
+            }
+            VersionsCmd::Policy { keep, max_days } => {
+                let current = open_meta(&repo)?.version_policy()?;
+                if keep.is_none() && max_days.is_none() {
+                    println!(
+                        "Versões guardadas por arquivo: {}{}",
+                        current.keep,
+                        if current.max_days > 0 { format!(", por até {} dia(s)", current.max_days) } else { String::new() }
+                    );
+                } else {
+                    let _lock = RepoLock::acquire(&repo)?;
+                    let engine = open_engine(&repo).await?;
+                    let p = VersionPolicy { keep: keep.unwrap_or(current.keep), max_days: max_days.unwrap_or(current.max_days) };
+                    let n = engine.set_version_policy(p)?;
+                    println!("Retenção: {} versão(ões) por arquivo{}.", p.keep, if p.max_days > 0 { format!(", até {} dia(s)", p.max_days) } else { String::new() });
+                    if n > 0 {
+                        println!("{n} versão(ões) fora da retenção apagada(s); rode `infinityfs gc` para liberar o espaço.");
+                    }
+                    auto_backup(&engine, backup).await;
+                }
+            }
+        },
+
+        Cmd::Trash { prefix, empty } => {
+            let deleted = open_meta(&repo)?.list_deleted(&prefix)?;
+            if empty {
+                let _lock = RepoLock::acquire(&repo)?;
+                let engine = open_engine(&repo).await?;
+                let mut n = 0;
+                for v in &deleted {
+                    n += engine.meta().delete_versions_of(&v.path)?;
+                }
+                println!("{} arquivo(s) apagado(s) de vez ({n} versão(ões)). Rode `infinityfs gc` para liberar o espaço.", deleted.len());
+                auto_backup(&engine, backup).await;
+            } else {
+                for v in &deleted {
+                    println!("{:>6}  {:>10}  apagado em {}  {}", v.id, human(v.size), fmt_time(v.archived), v.path);
+                }
+                if deleted.is_empty() {
+                    println!("Nenhum arquivo apagado recuperável.");
+                } else {
+                    println!("Para recuperar: {} versions restore <id>", cmd(&repo));
+                }
             }
         }
 
@@ -691,15 +973,44 @@ fn login_hint(repo: &Path, e: anyhow::Error) -> anyhow::Error {
 }
 
 /// Configuração do backend a partir das opções da linha de comando.
-fn backend_config(kind: BackendKind, path: Option<PathBuf>, api_id: Option<i32>, target: &str) -> Result<BackendConfig> {
-    let _ = (&api_id, target); // usados só com o backend telegram
+fn backend_config(kind: BackendKind, at: BackendArgs) -> Result<BackendConfig> {
+    let need = |v: Option<String>, flag: &str| v.filter(|s| !s.trim().is_empty()).ok_or_else(|| anyhow!("{flag} é obrigatório para esse backend"));
     Ok(match kind {
-        BackendKind::Local => BackendConfig::Local { path: path.ok_or_else(|| anyhow!("--path é obrigatório para o backend local"))? },
+        BackendKind::Local => BackendConfig::Local { path: at.path.ok_or_else(|| anyhow!("--path é obrigatório para o backend local"))? },
         #[cfg(feature = "telegram")]
         BackendKind::Telegram => BackendConfig::Telegram {
-            api_id: api_id.ok_or_else(|| anyhow!("--api-id (ou TG_API_ID) é obrigatório"))?,
-            target: target.to_owned(),
+            api_id: at.api_id.ok_or_else(|| anyhow!("--api-id (ou TG_API_ID) é obrigatório"))?,
+            target: at.target.unwrap_or_else(|| "me".into()),
         },
+        #[cfg(feature = "http")]
+        BackendKind::S3 => {
+            let endpoint = at.endpoint.filter(|e| !e.trim().is_empty());
+            let access_key = need(at.access_key, "--access-key (ou AWS_ACCESS_KEY_ID)")?;
+            let secret_key = match at.secret_key {
+                Some(k) => k,
+                None => rpassword::prompt_password("Chave secreta do S3: ")?,
+            };
+            BackendConfig::S3(S3Settings {
+                path_style: endpoint.is_some() && !at.virtual_hosted,
+                endpoint,
+                region: at.region.unwrap_or_default(),
+                bucket: need(at.bucket, "--bucket")?,
+                prefix: at.prefix.unwrap_or_default(),
+                access_key,
+                secret_key,
+            })
+        }
+        #[cfg(feature = "http")]
+        BackendKind::Webdav => {
+            let url = need(at.url, "--url")?;
+            let username = at.user.unwrap_or_default();
+            let password = match at.password {
+                Some(p) => p,
+                None if !username.is_empty() => rpassword::prompt_password(format!("Senha do WebDAV para {username}: "))?,
+                None => String::new(),
+            };
+            BackendConfig::WebDav(WebDavSettings { url, username, password })
+        }
     })
 }
 
@@ -722,14 +1033,7 @@ async fn auto_backup(engine: &Engine, enabled: bool) {
 
 // ---- restauração ------------------------------------------------------------
 
-async fn restore(
-    repo: &Path,
-    kind: Option<BackendKind>,
-    path: Option<PathBuf>,
-    api_id: Option<i32>,
-    target: &str,
-    force: bool,
-) -> Result<()> {
+async fn restore(repo: &Path, kind: Option<BackendKind>, at: BackendArgs, force: bool) -> Result<()> {
     std::fs::create_dir_all(repo)?;
     let _lock = RepoLock::acquire(repo)?;
     let db = repo.join(DB_FILE);
@@ -752,10 +1056,13 @@ async fn restore(
     // Índice provisório só com a configuração do backend (permite `login` antes do restore).
     let cfg = MetadataStore::open(&db)?;
     if let Some(kind) = kind {
-        infinityfs_app::write_backend_config(&cfg, &backend_config(kind, path, api_id, target)?)?;
+        infinityfs_app::write_backend_config(&cfg, &backend_config(kind, at)?)?;
     }
     if cfg.get_meta_str("backend")?.is_none() {
-        bail!("informe o backend: --backend local --path <pasta> ou --backend telegram --api-id <id>");
+        bail!(
+            "informe o backend: --backend local --path <pasta>, --backend telegram --api-id <id>, \
+             --backend s3 --bucket <nome> ou --backend webdav --url <url>"
+        );
     }
     let machine: Vec<(&str, Vec<u8>)> =
         MACHINE_KEYS.iter().filter_map(|k| cfg.get_meta(k).ok().flatten().map(|v| (*k, v))).collect();
@@ -883,24 +1190,6 @@ fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
         }
     }
     Ok(p)
-}
-
-fn fmt_time(secs: i64) -> String {
-    // AAAA-MM-DD HH:MM (UTC), sem depender de crates de data.
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let (h, m) = (rem / 3600, (rem % 3600) / 60);
-    // Algoritmo de Howard Hinnant (civil_from_days).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if mo <= 2 { 1 } else { 0 };
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}")
 }
 
 #[cfg(test)]

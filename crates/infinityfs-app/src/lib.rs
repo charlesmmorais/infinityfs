@@ -16,6 +16,7 @@ use infinityfs_vfs::{staging_dir, Vfs, DEFAULT_CAPACITY};
 pub mod migrate;
 #[cfg(feature = "mount")]
 pub mod mount;
+pub mod sync;
 
 pub const DB_FILE: &str = "index.db";
 pub const SESSION_FILE: &str = "telegram.session";
@@ -25,8 +26,23 @@ pub const CACHE_DIR: &str = "cache";
 pub const BACKUP_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Chaves de configuração que pertencem à máquina, não ao repositório
-/// (não vêm no backup do índice; são preservadas na restauração).
-pub const MACHINE_KEYS: [&str; 4] = ["backend", "local.path", "telegram.api_id", "telegram.target"];
+/// (são preservadas na restauração). As `secret.*` nem vão para o backup.
+pub const MACHINE_KEYS: &[&str] = &[
+    "backend",
+    "local.path",
+    "telegram.api_id",
+    "telegram.target",
+    "s3.endpoint",
+    "s3.region",
+    "s3.bucket",
+    "s3.prefix",
+    "s3.path_style",
+    "secret.s3.access_key",
+    "secret.s3.secret_key",
+    "webdav.url",
+    "secret.webdav.username",
+    "secret.webdav.password",
+];
 
 /// Pasta padrão do repositório: `%APPDATA%\InfinityFS\default` no Windows,
 /// `~/.local/share/InfinityFS/default` no Linux.
@@ -49,6 +65,85 @@ pub fn repos_root() -> PathBuf {
 pub enum BackendConfig {
     Local { path: PathBuf },
     Telegram { api_id: i32, target: String },
+    S3(S3Settings),
+    WebDav(WebDavSettings),
+}
+
+/// Bucket S3 (AWS ou compatível: Backblaze B2, Cloudflare R2, MinIO, Wasabi…).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct S3Settings {
+    /// URL do serviço; vazio = AWS.
+    pub endpoint: Option<String>,
+    pub region: String,
+    pub bucket: String,
+    /// Pasta dentro do bucket.
+    pub prefix: String,
+    pub path_style: bool,
+    pub access_key: String,
+    pub secret_key: String,
+}
+
+impl std::fmt::Debug for S3Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3Settings")
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("bucket", &self.bucket)
+            .field("prefix", &self.prefix)
+            .field("path_style", &self.path_style)
+            .finish_non_exhaustive()
+    }
+}
+
+impl S3Settings {
+    /// `s3://bucket/prefixo`, com o servidor quando não é a AWS.
+    pub fn location(&self) -> String {
+        let mut s = format!("s3://{}", self.bucket);
+        let prefix = self.prefix.trim_matches('/');
+        if !prefix.is_empty() {
+            s = format!("{s}/{prefix}");
+        }
+        match self.endpoint.as_deref().filter(|e| !e.trim().is_empty()) {
+            Some(e) => format!("{s} ({})", e.trim().trim_end_matches('/')),
+            None => s,
+        }
+    }
+}
+
+/// Pasta WebDAV (Nextcloud, ownCloud, NAS…).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct WebDavSettings {
+    pub url: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for WebDavSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebDavSettings").field("url", &self.url).field("username", &self.username).finish_non_exhaustive()
+    }
+}
+
+impl BackendConfig {
+    /// Onde ficam os blocos, para exibição (pasta, destino do Telegram, bucket ou URL).
+    pub fn location(&self) -> String {
+        match self {
+            BackendConfig::Local { path } => path.display().to_string(),
+            BackendConfig::Telegram { target, .. } => target.clone(),
+            BackendConfig::S3(s) => s.location(),
+            BackendConfig::WebDav(w) => w.url.clone(),
+        }
+    }
+
+    /// Nome curto do backend ("local", "telegram", "s3", "webdav").
+    pub fn kind(&self) -> &'static str {
+        match self {
+            BackendConfig::Local { .. } => "local",
+            BackendConfig::Telegram { .. } => "telegram",
+            BackendConfig::S3(_) => "s3",
+            BackendConfig::WebDav(_) => "webdav",
+        }
+    }
 }
 
 /// Sessão do Telegram ainda não autorizada (é preciso fazer login).
@@ -92,11 +187,7 @@ pub fn summarize(repo: &Path) -> Result<RepoSummary> {
     let meta = open_meta(repo)?;
     let initialized = meta.get_meta_str("format_version")?.is_some();
     let backend = meta.get_meta_str("backend")?;
-    let location = match backend.as_deref() {
-        Some("local") => meta.get_meta_str("local.path")?,
-        Some("telegram") => meta.get_meta_str("telegram.target")?,
-        _ => None,
-    };
+    let location = read_backend_config(&meta).ok().map(|c| c.location());
     let st = meta.stats()?;
     let telegram_logged_in = (backend.as_deref() == Some("telegram")).then(|| repo.join(SESSION_FILE).exists());
     Ok(RepoSummary {
@@ -134,6 +225,22 @@ pub fn write_backend_config(meta: &MetadataStore, cfg: &BackendConfig) -> Result
                 bail!("esta compilação não inclui o backend Telegram");
             }
         }
+        BackendConfig::S3(c) => {
+            meta.set_meta("backend", "s3")?;
+            meta.set_meta("s3.endpoint", c.endpoint.as_deref().unwrap_or("").trim())?;
+            meta.set_meta("s3.region", c.region.trim())?;
+            meta.set_meta("s3.bucket", c.bucket.trim())?;
+            meta.set_meta("s3.prefix", c.prefix.trim_matches('/'))?;
+            meta.set_meta("s3.path_style", if c.path_style { "1" } else { "0" })?;
+            meta.set_meta("secret.s3.access_key", &c.access_key)?;
+            meta.set_meta("secret.s3.secret_key", &c.secret_key)?;
+        }
+        BackendConfig::WebDav(c) => {
+            meta.set_meta("backend", "webdav")?;
+            meta.set_meta("webdav.url", c.url.trim())?;
+            meta.set_meta("secret.webdav.username", &c.username)?;
+            meta.set_meta("secret.webdav.password", &c.password)?;
+        }
     }
     Ok(())
 }
@@ -148,6 +255,23 @@ pub fn read_backend_config(meta: &MetadataStore) -> Result<BackendConfig> {
             api_id: meta.get_meta_str("telegram.api_id")?.ok_or_else(|| anyhow!("telegram.api_id ausente"))?.parse()?,
             target: meta.get_meta_str("telegram.target")?.unwrap_or_default(),
         },
+        Some("s3") => {
+            let get = |k: &str| -> Result<String> { Ok(meta.get_meta_str(k)?.unwrap_or_default()) };
+            BackendConfig::S3(S3Settings {
+                endpoint: Some(get("s3.endpoint")?).filter(|e| !e.is_empty()),
+                region: get("s3.region")?,
+                bucket: get("s3.bucket")?,
+                prefix: get("s3.prefix")?,
+                path_style: get("s3.path_style")? == "1",
+                access_key: get("secret.s3.access_key")?,
+                secret_key: get("secret.s3.secret_key")?,
+            })
+        }
+        Some("webdav") => BackendConfig::WebDav(WebDavSettings {
+            url: meta.get_meta_str("webdav.url")?.ok_or_else(|| anyhow!("webdav.url ausente"))?,
+            username: meta.get_meta_str("secret.webdav.username")?.unwrap_or_default(),
+            password: meta.get_meta_str("secret.webdav.password")?.unwrap_or_default(),
+        }),
         other => bail!("backend desconhecido no índice: {other:?}"),
     })
 }
@@ -178,7 +302,40 @@ pub async fn build_backend(repo: &Path, cfg: &BackendConfig, connect: bool) -> R
         }
         #[cfg(not(feature = "telegram"))]
         BackendConfig::Telegram { .. } => bail!("esta compilação não inclui o backend Telegram"),
+        #[cfg(feature = "http")]
+        BackendConfig::S3(c) => Box::new(infinityfs_backends::S3Backend::new(infinityfs_backends::S3Config {
+            endpoint: c.endpoint.clone(),
+            region: c.region.clone(),
+            bucket: c.bucket.clone(),
+            prefix: c.prefix.clone(),
+            path_style: c.path_style,
+            access_key: c.access_key.clone(),
+            secret_key: c.secret_key.clone(),
+        })?),
+        #[cfg(feature = "http")]
+        BackendConfig::WebDav(c) => Box::new(infinityfs_backends::WebDavBackend::new(infinityfs_backends::WebDavConfig {
+            url: c.url.clone(),
+            username: c.username.clone(),
+            password: c.password.clone(),
+        })?),
+        #[cfg(not(feature = "http"))]
+        BackendConfig::S3(_) | BackendConfig::WebDav(_) => bail!("esta compilação não inclui os backends S3 e WebDAV"),
     })
+}
+
+/// Confere que o backend aceita gravar, ler e apagar (credenciais, permissões,
+/// bucket/pasta existentes), com um objeto de teste. Só para S3 e WebDAV: no
+/// Telegram isso deixaria mensagens no histórico.
+pub async fn probe_backend(cfg: &BackendConfig, backend: &dyn StorageBackend) -> Result<()> {
+    if !matches!(cfg, BackendConfig::S3(_) | BackendConfig::WebDav(_)) {
+        return Ok(());
+    }
+    let r = backend.put("ifsprobe", b"InfinityFS".to_vec()).await?;
+    if backend.get(&r).await? != b"InfinityFS" {
+        bail!("o backend devolveu um conteúdo diferente do gravado");
+    }
+    backend.delete(&r).await?;
+    Ok(())
 }
 
 /// Conecta ao Telegram com a sessão do repositório (sem exigir login).
@@ -221,6 +378,13 @@ pub async fn create_repo(repo: &Path, cfg: &BackendConfig, passphrase: Option<&s
     write_backend_config(&meta, cfg)?;
     let cfg = read_backend_config(&meta)?; // caminho já absoluto
     let backend = build_backend(repo, &cfg, false).await?;
+    if let Err(e) = probe_backend(&cfg, backend.as_ref()).await {
+        drop(meta);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(repo.join(format!("{DB_FILE}{ext}")));
+        }
+        return Err(e.context(format!("o backend {} não aceitou gravar", cfg.kind())));
+    }
     Ok(Engine::init(meta, backend, passphrase, opts)?)
 }
 
@@ -298,6 +462,24 @@ pub fn spawn_periodic_backup(vfs: Arc<Vfs>) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// Data e hora em UTC, "AAAA-MM-DD HH:MM", sem depender de crates de data.
+pub fn fmt_time(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (h, m) = (rem / 3600, (rem % 3600) / 60);
+    // Algoritmo de Howard Hinnant (civil_from_days).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if mo <= 2 { 1 } else { 0 };
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}")
+}
+
 /// Tamanho legível ("1.5 GiB").
 pub fn human(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -346,6 +528,57 @@ mod tests {
         let repo = PathBuf::from("x");
         send(open_engine(&repo, || Ok(String::new())));
         send(create_repo(&repo, &BackendConfig::Local { path: "y".into() }, None, EngineOptions::default()));
+    }
+
+    #[test]
+    fn remote_configs_roundtrip_and_secrets_stay_out_of_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = MetadataStore::open(&dir.path().join("i.db")).unwrap();
+        let s3 = BackendConfig::S3(S3Settings {
+            endpoint: Some("https://s3.us-west-004.backblazeb2.com".into()),
+            region: "us-west-004".into(),
+            bucket: "balde".into(),
+            prefix: "/infinity/".into(),
+            path_style: true,
+            access_key: "AK-SECRETO".into(),
+            secret_key: "SK-SECRETO".into(),
+        });
+        write_backend_config(&meta, &s3).unwrap();
+        let BackendConfig::S3(back) = read_backend_config(&meta).unwrap() else { panic!() };
+        assert_eq!(back.prefix, "infinity");
+        assert_eq!(back.location(), "s3://balde/infinity (https://s3.us-west-004.backblazeb2.com)");
+        assert_eq!(BackendConfig::S3(S3Settings { prefix: "/infinity/".into(), ..back }), s3);
+        assert!(!format!("{s3:?}").contains("SECRETO"));
+
+        let dav = BackendConfig::WebDav(WebDavSettings {
+            url: "https://nuvem.exemplo.com/dav/".into(),
+            username: "ana".into(),
+            password: "SENHA-SECRETA".into(),
+        });
+        write_backend_config(&meta, &dav).unwrap();
+        assert_eq!(read_backend_config(&meta).unwrap(), dav);
+        assert!(!format!("{dav:?}").contains("SECRETA"));
+
+        // O snapshot que vai para o backup não leva credenciais.
+        let snap = dir.path().join("snap.db");
+        meta.snapshot_to(&snap).unwrap();
+        let copy = MetadataStore::open(&snap).unwrap();
+        assert_eq!(copy.get_meta_str("webdav.url").unwrap().as_deref(), Some("https://nuvem.exemplo.com/dav/"));
+        for k in ["secret.webdav.password", "secret.s3.secret_key", "secret.s3.access_key"] {
+            assert_eq!(copy.get_meta(k).unwrap(), None, "{k}");
+        }
+        assert!(MACHINE_KEYS.contains(&"secret.webdav.password"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn create_repo_fails_cleanly_when_backend_rejects_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        // Nada escuta nessa porta: o teste de gravação falha e o índice não fica pela metade.
+        let cfg = BackendConfig::WebDav(WebDavSettings { url: "http://127.0.0.1:9/dav".into(), ..Default::default() });
+        let err = create_repo(&repo, &cfg, None, EngineOptions::default()).await.err().unwrap();
+        assert!(format!("{err:#}").contains("webdav"), "{err:#}");
+        assert!(!repo.join(DB_FILE).exists());
     }
 
     #[test]

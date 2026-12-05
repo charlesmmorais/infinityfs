@@ -39,7 +39,7 @@ export default function Workspace(props: { status: Status; log: LogEntry[]; hist
           <img src={logo} alt="" width={30} height={30} />
           <div>
             <div className="repo-name">{repo.name}</div>
-            <div className="muted small">
+            <div className="muted small" title={repo.location}>
               {backendLabel(repo.backend)} · {repo.files} arquivo(s) · {human(repo.logicalBytes)}
               {repo.encrypted ? " · cifrado" : " · sem criptografia"}
             </div>

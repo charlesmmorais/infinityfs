@@ -28,4 +28,5 @@ pub use error::{Error, Result};
 pub use lock::RepoLock;
 pub use metadata::{
     file_name, normalize_path, parent_of, ChunkEntry, DirEntry, FileEntry, MetadataStore, Node, PendingUpload, Stats,
+    VersionEntry, VersionPolicy, DEFAULT_KEEP_VERSIONS,
 };

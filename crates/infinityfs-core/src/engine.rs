@@ -18,7 +18,7 @@ use crate::cache::ChunkCache;
 use crate::codec::{sha256_hex, ChunkCodec};
 use crate::disk_cache::DiskCache;
 use crate::keys::{random_salt, MasterKey};
-use crate::metadata::{ChunkEntry, FileEntry, MetadataStore, Stats};
+use crate::metadata::{ChunkEntry, FileEntry, MetadataStore, Stats, VersionEntry, VersionPolicy};
 use crate::{Error, Result};
 
 /// Versão do formato do repositório gravada nos metadados.
@@ -399,17 +399,28 @@ impl Engine {
             let chunks = meta.file_chunks(entry.id)?;
             (entry, chunks)
         };
+        self.write_chunks(&entry.path, &chunks, &entry.sha256, writer).await?;
+        Ok(entry)
+    }
+
+    async fn write_chunks<W: AsyncWrite + Unpin>(
+        &self,
+        label: &str,
+        chunks: &[ChunkEntry],
+        sha256: &str,
+        writer: &mut W,
+    ) -> Result<()> {
         let mut file_hash = Sha256::new();
-        for chunk in &chunks {
+        for chunk in chunks {
             let data = self.fetch_chunk(chunk).await?;
             file_hash.update(data.as_slice());
             writer.write_all(&data).await?;
         }
         writer.flush().await?;
-        if hex::encode(file_hash.finalize()) != entry.sha256 {
-            return Err(Error::Integrity(format!("hash final de {} não confere", entry.path)));
+        if hex::encode(file_hash.finalize()) != sha256 {
+            return Err(Error::Integrity(format!("hash final de {label} não confere")));
         }
-        Ok(entry)
+        Ok(())
     }
 
     /// Mapa de blocos de um arquivo, para leituras com [`read_at`](Self::read_at).
@@ -541,7 +552,9 @@ impl Engine {
         self.meta().get_file(vpath)?.ok_or_else(|| Error::NotFound(vpath.to_owned()))
     }
 
-    /// Remove o arquivo do índice. Os blocos só são apagados do backend pelo [`gc`](Self::gc).
+    /// Remove o arquivo do índice (ele fica entre os apagados enquanto a
+    /// retenção de versões permitir). Os blocos só são apagados do backend
+    /// pelo [`gc`](Self::gc).
     pub fn delete(&self, vpath: &str) -> Result<()> {
         if self.meta().delete_file(vpath)? {
             Ok(())
@@ -558,13 +571,82 @@ impl Engine {
         self.meta().stats()
     }
 
-    /// Apaga do backend os blocos que nenhum arquivo referencia mais.
+    // ---- versões -------------------------------------------------------------
+
+    /// Versões anteriores de um arquivo, da mais nova para a mais antiga.
+    pub fn versions(&self, vpath: &str) -> Result<Vec<VersionEntry>> {
+        self.meta().list_versions(vpath)
+    }
+
+    /// Arquivos apagados que ainda podem ser recuperados, sob `prefix`.
+    pub fn deleted_files(&self, prefix: &str) -> Result<Vec<VersionEntry>> {
+        self.meta().list_deleted(prefix)
+    }
+
+    /// Volta o arquivo a uma versão anterior (ou grava a versão em `dest`).
+    pub fn restore_version(&self, id: i64, dest: Option<&str>) -> Result<FileEntry> {
+        self.meta().restore_version(id, dest)
+    }
+
+    pub fn delete_version(&self, id: i64) -> Result<bool> {
+        self.meta().delete_version(id)
+    }
+
+    pub fn version_policy(&self) -> Result<VersionPolicy> {
+        self.meta().version_policy()
+    }
+
+    /// Muda a retenção de versões; devolve quantas versões foram apagadas
+    /// (os blocos saem do backend no próximo [`gc`](Self::gc)).
+    pub fn set_version_policy(&self, policy: VersionPolicy) -> Result<u64> {
+        self.meta().set_version_policy(policy)
+    }
+
+    /// Baixa o conteúdo de uma versão anterior.
+    pub async fn get_version_writer<W: AsyncWrite + Unpin>(&self, id: i64, writer: &mut W) -> Result<VersionEntry> {
+        let (v, chunks) = {
+            let meta = self.meta();
+            let v = meta.get_version(id)?.ok_or_else(|| Error::NotFound(format!("versão {id}")))?;
+            (v, meta.version_chunks(id)?)
+        };
+        self.write_chunks(&format!("{} (versão {id})", v.path), &chunks, &v.sha256, writer).await?;
+        Ok(v)
+    }
+
+    pub async fn get_version_bytes(&self, id: i64) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.get_version_writer(id, &mut out).await?;
+        Ok(out)
+    }
+
+    /// Grava uma versão anterior num arquivo local (atomicamente, como [`get_file`](Self::get_file)).
+    pub async fn get_version_file(&self, id: i64, dest: &Path) -> Result<VersionEntry> {
+        let tmp = dest.with_extension("ifs-partial");
+        let result = async {
+            let mut out = tokio::fs::File::create(&tmp).await?;
+            let v = self.get_version_writer(id, &mut out).await?;
+            out.sync_all().await?;
+            drop(out);
+            tokio::fs::rename(&tmp, dest).await?;
+            Ok(v)
+        }
+        .await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(&tmp).await;
+        }
+        result
+    }
+
+    /// Apaga do backend os blocos que nenhum arquivo nem versão guardada
+    /// referencia mais.
     /// Devolve (blocos removidos, bytes liberados no backend).
     ///
     /// Não rode enquanto houver envios em andamento: um bloco recém-enviado
     /// fica órfão até o arquivo ser confirmado. A CLI garante isso com o
     /// lock do repositório.
     pub async fn gc(&self) -> Result<(u64, u64)> {
+        // Versões que passaram da idade máxima também saem.
+        self.meta().prune_versions()?;
         let orphans = self.meta().orphan_chunks()?;
         let mut removed = 0;
         let mut freed = 0;

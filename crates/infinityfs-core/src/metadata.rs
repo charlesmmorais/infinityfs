@@ -8,6 +8,9 @@
 //!   um arquivo também tem uma linha aqui.
 //! * `pending_uploads` — arquivos gravados pela unidade virtual que ainda
 //!   estão sendo enviados (sobrevive a quedas).
+//! * `versions`/`version_chunks` — versões anteriores de arquivos
+//!   substituídos ou apagados. Os blocos de uma versão continuam contando no
+//!   refcount, então o `gc` não os apaga até a versão sair da retenção.
 //! * `meta`            — configuração do repositório (backend, sal, verificador…).
 //!
 //! Caminhos são comparados sem diferenciar maiúsculas de minúsculas (como no
@@ -68,7 +71,36 @@ CREATE TABLE IF NOT EXISTS pending_uploads (
     snapshot TEXT NOT NULL UNIQUE,
     path     TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS versions (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    path     TEXT NOT NULL COLLATE NOCASE,
+    size     INTEGER NOT NULL,
+    sha256   TEXT NOT NULL,
+    created  INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    -- quando deixou de ser a versão atual
+    archived INTEGER NOT NULL,
+    -- 1 se o arquivo foi apagado (e não substituído por um conteúdo novo)
+    deleted  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_versions_path ON versions(path);
+
+CREATE TABLE IF NOT EXISTS version_chunks (
+    version_id INTEGER NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+    idx        INTEGER NOT NULL,
+    chunk_hash TEXT NOT NULL REFERENCES chunks(hash),
+    PRIMARY KEY (version_id, idx)
+);
+
+CREATE INDEX IF NOT EXISTS idx_version_chunks_hash ON version_chunks(chunk_hash);
 "#;
+
+/// Versões guardadas por arquivo, por padrão.
+pub const DEFAULT_KEEP_VERSIONS: u32 = 10;
+const META_KEEP_VERSIONS: &str = "versions.keep";
+const META_VERSION_DAYS: &str = "versions.max_days";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEntry {
@@ -79,6 +111,36 @@ pub struct FileEntry {
     /// Segundos desde a época Unix.
     pub created: i64,
     pub modified: i64,
+}
+
+/// Uma versão anterior de um arquivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionEntry {
+    pub id: i64,
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+    /// Data da última alteração desta versão.
+    pub modified: i64,
+    /// Quando ela deixou de ser a atual.
+    pub archived: i64,
+    /// O arquivo foi apagado (em vez de substituído).
+    pub deleted: bool,
+}
+
+/// Quantas versões anteriores guardar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VersionPolicy {
+    /// Versões por arquivo (0 desliga o versionamento).
+    pub keep: u32,
+    /// Apaga versões mais velhas que isto, em dias (0 = sem limite).
+    pub max_days: u32,
+}
+
+impl Default for VersionPolicy {
+    fn default() -> Self {
+        Self { keep: DEFAULT_KEEP_VERSIONS, max_days: 0 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +201,10 @@ pub struct Stats {
     pub unique_bytes: u64,
     /// Bytes efetivamente enviados ao backend (após compressão/criptografia).
     pub stored_bytes: u64,
+    /// Versões anteriores guardadas.
+    pub versions: u64,
+    /// Soma dos tamanhos das versões anteriores.
+    pub version_bytes: u64,
 }
 
 pub fn now() -> i64 {
@@ -207,6 +273,18 @@ fn file_from_row(r: &Row) -> rusqlite::Result<FileEntry> {
 
 fn dir_from_row(r: &Row) -> rusqlite::Result<DirEntry> {
     Ok(DirEntry { path: r.get("path")?, created: r.get("created")?, modified: r.get("modified")? })
+}
+
+fn version_from_row(r: &Row) -> rusqlite::Result<VersionEntry> {
+    Ok(VersionEntry {
+        id: r.get("id")?,
+        path: r.get("path")?,
+        size: r.get::<_, i64>("size")? as u64,
+        sha256: r.get("sha256")?,
+        modified: r.get("modified")?,
+        archived: r.get("archived")?,
+        deleted: r.get::<_, i64>("deleted")? != 0,
+    })
 }
 
 fn chunk_from_row(r: &Row) -> rusqlite::Result<ChunkEntry> {
@@ -377,7 +455,7 @@ impl MetadataStore {
             .optional()?;
         let created = match old {
             Some((id, created)) => {
-                release_file(&tx, id)?;
+                retire_file(&tx, id, Some(sha256))?;
                 created
             }
             None => ts,
@@ -410,7 +488,7 @@ impl MetadataStore {
             .optional()?;
         let found = match id {
             Some(id) => {
-                release_file(&tx, id)?;
+                retire_file(&tx, id, None)?;
                 true
             }
             None => false,
@@ -526,7 +604,8 @@ impl MetadataStore {
                 if !replace || src_is_dir {
                     return Err(Error::AlreadyExists(dst));
                 }
-                release_file(&tx, id)?;
+                let src_sha: String = tx.query_row("SELECT sha256 FROM files WHERE path = ?1", [&src], |r| r.get(0))?;
+                retire_file(&tx, id, Some(&src_sha))?;
             }
         }
         if src_is_dir && is_under(&dst, &src) {
@@ -547,6 +626,13 @@ impl MetadataStore {
             )?;
             tx.execute(
                 "UPDATE files SET path = ?1 || substr(path, ?2 + 1) WHERE substr(path, 1, ?2) = ?3 COLLATE NOCASE",
+                params![new_prefix, n, old_prefix],
+            )?;
+            // O histórico dos arquivos acompanha a pasta. (O de um arquivo
+            // renomeado sozinho fica no caminho antigo: editores como o Word
+            // salvam renomeando o original para um nome temporário.)
+            tx.execute(
+                "UPDATE versions SET path = ?1 || substr(path, ?2 + 1) WHERE substr(path, 1, ?2) = ?3 COLLATE NOCASE",
                 params![new_prefix, n, old_prefix],
             )?;
         }
@@ -583,15 +669,16 @@ impl MetadataStore {
     // ---- snapshot para backup -------------------------------------------------
 
     /// Grava em `dest` uma cópia consistente do banco, pronta para backup:
-    /// sem a fila de envios (caminhos locais) e sem as chaves `backup.*`
-    /// (que mudam a cada backup e impediriam detectar "nada mudou").
+    /// sem a fila de envios (caminhos locais), sem as chaves `backup.*`
+    /// (que mudam a cada backup e impediriam detectar "nada mudou") e sem as
+    /// chaves `secret.*` (credenciais de acesso ao backend).
     pub fn snapshot_to(&self, dest: &Path) -> Result<()> {
         let _ = std::fs::remove_file(dest);
         self.conn.execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
         let copy = Connection::open(dest)?;
         copy.execute_batch(
             "PRAGMA journal_mode = DELETE;
-             DELETE FROM meta WHERE key LIKE 'backup.%';
+             DELETE FROM meta WHERE key LIKE 'backup.%' OR key LIKE 'secret.%';
              DELETE FROM pending_uploads;
              VACUUM;",
         )?;
@@ -607,11 +694,13 @@ impl MetadataStore {
         use rusqlite::types::ValueRef;
         let mut h = Sha256::new();
         let queries = [
-            "SELECT key, value FROM meta WHERE key NOT LIKE 'backup.%' ORDER BY key",
+            "SELECT key, value FROM meta WHERE key NOT LIKE 'backup.%' AND key NOT LIKE 'secret.%' ORDER BY key",
             "SELECT hash, remote_id, backend_ref, size, stored_size, refcount FROM chunks ORDER BY hash",
             "SELECT id, path, size, sha256, created, modified FROM files ORDER BY id",
             "SELECT file_id, idx, chunk_hash FROM file_chunks ORDER BY file_id, idx",
             "SELECT path, created, modified FROM dirs ORDER BY path",
+            "SELECT id, path, size, sha256, created, modified, archived, deleted FROM versions ORDER BY id",
+            "SELECT version_id, idx, chunk_hash FROM version_chunks ORDER BY version_id, idx",
         ];
         for q in queries {
             h.update(q.as_bytes());
@@ -716,6 +805,121 @@ impl MetadataStore {
         Ok(old)
     }
 
+    // ---- versões -------------------------------------------------------------
+
+    pub fn version_policy(&self) -> Result<VersionPolicy> {
+        version_policy(&self.conn)
+    }
+
+    /// Muda a retenção e já apaga as versões que ficaram de fora.
+    /// Devolve quantas versões foram apagadas.
+    pub fn set_version_policy(&mut self, policy: VersionPolicy) -> Result<u64> {
+        self.set_meta(META_KEEP_VERSIONS, policy.keep.to_string())?;
+        self.set_meta(META_VERSION_DAYS, policy.max_days.to_string())?;
+        self.prune_versions()
+    }
+
+    /// Aplica a retenção a todos os arquivos (a idade máxima só é conferida
+    /// assim, ou quando o arquivo muda). Devolve quantas versões foram apagadas.
+    pub fn prune_versions(&mut self) -> Result<u64> {
+        let tx = self.conn.transaction()?;
+        let policy = version_policy(&tx)?;
+        let paths: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT DISTINCT path FROM versions")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut n = 0;
+        for p in &paths {
+            n += prune_path(&tx, p, policy)?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Versões anteriores de um arquivo, da mais nova para a mais antiga.
+    pub fn list_versions(&self, path: &str) -> Result<Vec<VersionEntry>> {
+        let path = normalize_path(path)?;
+        let mut stmt = self.conn.prepare("SELECT * FROM versions WHERE path = ?1 ORDER BY archived DESC, id DESC")?;
+        let rows = stmt.query_map([path], version_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn get_version(&self, id: i64) -> Result<Option<VersionEntry>> {
+        Ok(self.conn.query_row("SELECT * FROM versions WHERE id = ?1", [id], version_from_row).optional()?)
+    }
+
+    pub fn version_chunks(&self, id: i64) -> Result<Vec<ChunkEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.* FROM version_chunks vc JOIN chunks c ON c.hash = vc.chunk_hash \
+             WHERE vc.version_id = ?1 ORDER BY vc.idx",
+        )?;
+        let rows = stmt.query_map([id], chunk_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Arquivos apagados que ainda podem ser recuperados (a versão mais
+    /// recente de cada um), sob `prefix`.
+    pub fn list_deleted(&self, prefix: &str) -> Result<Vec<VersionEntry>> {
+        let prefix = normalize_path(prefix)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT v.* FROM versions v WHERE v.deleted = 1 \
+               AND v.id = (SELECT v2.id FROM versions v2 WHERE v2.path = v.path ORDER BY v2.archived DESC, v2.id DESC LIMIT 1) \
+               AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = v.path) \
+             ORDER BY v.archived DESC",
+        )?;
+        let rows = stmt.query_map([], version_from_row)?;
+        let mut out = Vec::new();
+        for v in rows {
+            let v = v?;
+            if prefix == "/" || is_under(&v.path, &prefix) {
+                out.push(v);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Volta um arquivo a uma versão anterior (ou a grava em `dest`). O
+    /// conteúdo atual, se houver, vira uma versão. A versão restaurada
+    /// continua no histórico.
+    pub fn restore_version(&mut self, id: i64, dest: Option<&str>) -> Result<FileEntry> {
+        let v = self.get_version(id)?.ok_or_else(|| Error::NotFound(format!("versão {id}")))?;
+        let hashes: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT chunk_hash FROM version_chunks WHERE version_id = ?1 ORDER BY idx")?;
+            let rows = stmt.query_map([id], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        self.commit_file(dest.unwrap_or(&v.path), v.size, &v.sha256, &hashes)
+    }
+
+    /// Apaga uma versão (os blocos só saem do backend no `gc`).
+    pub fn delete_version(&mut self, id: i64) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let found = tx.query_row("SELECT 1 FROM versions WHERE id = ?1", [id], |_| Ok(())).optional()?.is_some();
+        if found {
+            drop_version(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(found)
+    }
+
+    /// Apaga todo o histórico de um caminho (ex.: esvaziar da lixeira um
+    /// arquivo apagado). Devolve quantas versões foram apagadas.
+    pub fn delete_versions_of(&mut self, path: &str) -> Result<u64> {
+        let path = normalize_path(path)?;
+        let tx = self.conn.transaction()?;
+        let ids: Vec<i64> = {
+            let mut stmt = tx.prepare("SELECT id FROM versions WHERE path = ?1")?;
+            let rows = stmt.query_map([&path], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for id in &ids {
+            drop_version(&tx, *id)?;
+        }
+        tx.commit()?;
+        Ok(ids.len() as u64)
+    }
+
     // ---- estatísticas -------------------------------------------------------
 
     pub fn stats(&self) -> Result<Stats> {
@@ -726,12 +930,16 @@ impl MetadataStore {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        let (versions, version_bytes): (i64, i64) =
+            self.conn.query_row("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM versions", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(Stats {
             files: files as u64,
             logical_bytes: logical as u64,
             chunks: chunks as u64,
             unique_bytes: unique as u64,
             stored_bytes: stored as u64,
+            versions: versions as u64,
+            version_bytes: version_bytes as u64,
         })
     }
 }
@@ -759,6 +967,80 @@ fn ensure_dirs(tx: &Transaction, dir: &str, ts: i64) -> Result<()> {
             params![current, ts],
         )?;
     }
+    Ok(())
+}
+
+fn version_policy(conn: &Connection) -> Result<VersionPolicy> {
+    let get = |k: &str| -> Result<Option<u32>> {
+        Ok(conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [k], |r| Ok(r.get_ref(0)?.as_bytes()?.to_vec()))
+            .optional()?
+            .and_then(|v| String::from_utf8(v).ok()?.trim().parse().ok()))
+    };
+    let d = VersionPolicy::default();
+    Ok(VersionPolicy {
+        keep: get(META_KEEP_VERSIONS)?.unwrap_or(d.keep),
+        max_days: get(META_VERSION_DAYS)?.unwrap_or(d.max_days),
+    })
+}
+
+/// Tira um arquivo do lugar: vira uma versão anterior (se o versionamento
+/// estiver ligado) ou é simplesmente removido. `replaced_by` é o hash do
+/// conteúdo novo, quando o arquivo está sendo substituído (`None` = apagado).
+/// Arquivos vazios e substituições pelo mesmo conteúdo não geram versão.
+fn retire_file(conn: &Connection, file_id: i64, replaced_by: Option<&str>) -> Result<()> {
+    let policy = version_policy(conn)?;
+    let (path, size, sha, created, modified): (String, i64, String, i64, i64) = conn.query_row(
+        "SELECT path, size, sha256, created, modified FROM files WHERE id = ?1",
+        [file_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    if policy.keep == 0 || size == 0 || replaced_by == Some(sha.as_str()) {
+        return release_file(conn, file_id);
+    }
+    conn.execute(
+        "INSERT INTO versions(path, size, sha256, created, modified, archived, deleted) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![path, size, sha, created, modified, now(), replaced_by.is_none() as i64],
+    )?;
+    let vid = conn.last_insert_rowid();
+    // Os blocos passam do arquivo para a versão: o refcount não muda.
+    conn.execute(
+        "INSERT INTO version_chunks(version_id, idx, chunk_hash) SELECT ?1, idx, chunk_hash FROM file_chunks WHERE file_id = ?2",
+        params![vid, file_id],
+    )?;
+    conn.execute("DELETE FROM file_chunks WHERE file_id = ?1", [file_id])?;
+    conn.execute("DELETE FROM files WHERE id = ?1", [file_id])?;
+    prune_path(conn, &path, policy)?;
+    Ok(())
+}
+
+/// Apaga as versões de `path` além da retenção.
+fn prune_path(conn: &Connection, path: &str, policy: VersionPolicy) -> Result<u64> {
+    let ids: Vec<(i64, i64)> = {
+        let mut stmt = conn.prepare("SELECT id, archived FROM versions WHERE path = ?1 ORDER BY archived DESC, id DESC")?;
+        let rows = stmt.query_map([path], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let oldest = (policy.max_days > 0).then(|| now() - policy.max_days as i64 * 86_400);
+    let mut n = 0;
+    for (i, (id, archived)) in ids.into_iter().enumerate() {
+        if i >= policy.keep as usize || oldest.is_some_and(|o| archived < o) {
+            drop_version(conn, id)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+fn drop_version(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE chunks SET refcount = refcount - \
+           (SELECT COUNT(*) FROM version_chunks vc WHERE vc.version_id = ?1 AND vc.chunk_hash = chunks.hash) \
+         WHERE hash IN (SELECT chunk_hash FROM version_chunks WHERE version_id = ?1)",
+        [id],
+    )?;
+    conn.execute("DELETE FROM version_chunks WHERE version_id = ?1", [id])?;
+    conn.execute("DELETE FROM versions WHERE id = ?1", [id])?;
     Ok(())
 }
 
@@ -799,6 +1081,7 @@ mod tests {
     #[test]
     fn refcount_with_repeated_chunks() {
         let mut m = MetadataStore::open_in_memory().unwrap();
+        m.set_version_policy(VersionPolicy { keep: 0, max_days: 0 }).unwrap();
         m.add_chunk("h1", "r1", "ref1", 10, 10).unwrap();
         m.add_chunk("h2", "r2", "ref2", 10, 10).unwrap();
         assert!(!m.add_chunk("h2", "r2", "ref2", 10, 10).unwrap());
@@ -812,6 +1095,71 @@ mod tests {
         assert_eq!(m.get_chunk("h2").unwrap().unwrap().refcount, 0);
         let orphans: Vec<_> = m.orphan_chunks().unwrap().into_iter().map(|c| c.hash).collect();
         assert_eq!(orphans, vec!["h2"]);
+    }
+
+    #[test]
+    fn versions_keep_chunks_alive() {
+        let mut m = MetadataStore::open_in_memory().unwrap();
+        for h in ["h1", "h2", "h3"] {
+            m.add_chunk(h, &format!("r{h}"), &format!("ref{h}"), 10, 10).unwrap();
+        }
+        let refc = |m: &MetadataStore, h: &str| m.get_chunk(h).unwrap().unwrap().refcount;
+        m.commit_file("/d/a.txt", 10, "s1", &["h1".into()]).unwrap();
+        m.commit_file("/d/a.txt", 10, "s1", &["h1".into()]).unwrap(); // mesmo conteúdo: sem versão
+        assert!(m.list_versions("/d/a.txt").unwrap().is_empty());
+        m.commit_file("/D/A.TXT", 20, "s2", &["h2".into(), "h2".into()]).unwrap();
+        m.commit_file("/d/a.txt", 10, "s3", &["h3".into()]).unwrap();
+        let v = m.list_versions("/d/a.txt").unwrap();
+        assert_eq!(v.iter().map(|v| v.sha256.as_str()).collect::<Vec<_>>(), ["s2", "s1"]);
+        assert!(!v[0].deleted);
+        assert_eq!((refc(&m, "h1"), refc(&m, "h2"), refc(&m, "h3")), (1, 2, 1));
+        assert!(m.orphan_chunks().unwrap().is_empty());
+        let st = m.stats().unwrap();
+        assert_eq!((st.files, st.versions, st.version_bytes), (1, 2, 30));
+
+        // Restaurar a versão mais antiga: o conteúdo atual vira versão.
+        let old = v[1].id;
+        let e = m.restore_version(old, None).unwrap();
+        assert_eq!(e.sha256, "s1");
+        assert_eq!(m.version_chunks(old).unwrap().len(), 1);
+        assert_eq!(m.list_versions("/d/a.txt").unwrap().len(), 3);
+        // Também dá para restaurar como outro arquivo.
+        m.restore_version(old, Some("/d/a (antigo).txt")).unwrap();
+        assert_eq!(refc(&m, "h1"), 3);
+
+        // Apagado: vai para a "lixeira" e pode voltar.
+        m.delete_file("/d/a.txt").unwrap();
+        let del = m.list_deleted("/d").unwrap();
+        assert_eq!(del.len(), 1);
+        assert!(del[0].deleted && del[0].sha256 == "s1");
+        assert!(m.list_deleted("/outra").unwrap().is_empty());
+        m.restore_version(del[0].id, None).unwrap();
+        assert!(m.list_deleted("/").unwrap().is_empty());
+
+        // O histórico acompanha a pasta renomeada.
+        m.rename("/d", "/e", false).unwrap();
+        assert!(m.list_versions("/d/a.txt").unwrap().is_empty());
+        assert_eq!(m.list_versions("/e/a.txt").unwrap().len(), 4);
+
+        // Retenção: só as 2 mais novas; o resto libera os blocos.
+        let removed = m.set_version_policy(VersionPolicy { keep: 2, max_days: 0 }).unwrap();
+        assert_eq!(removed, 2);
+        let kept: Vec<_> = m.list_versions("/e/a.txt").unwrap().into_iter().map(|v| v.sha256).collect();
+        assert_eq!(kept.len(), 2);
+        // Versões são apagadas uma a uma ou por caminho.
+        let id = m.list_versions("/e/a.txt").unwrap()[0].id;
+        assert!(m.delete_version(id).unwrap());
+        assert!(!m.delete_version(id).unwrap());
+        assert_eq!(m.delete_versions_of("/e/a.txt").unwrap(), 1);
+        m.delete_file("/e/a.txt").unwrap();
+        assert_eq!(m.stats().unwrap().versions, 1);
+        // Desligar o versionamento apaga o histórico que sobrou.
+        assert_eq!(m.set_version_policy(VersionPolicy { keep: 0, max_days: 0 }).unwrap(), 1);
+        m.delete_file("/e/a (antigo).txt").unwrap();
+        assert!(m.list_deleted("/").unwrap().is_empty());
+        let mut orphans: Vec<_> = m.orphan_chunks().unwrap().into_iter().map(|c| c.hash).collect();
+        orphans.sort();
+        assert_eq!(orphans, ["h1", "h2", "h3"]);
     }
 
     #[test]

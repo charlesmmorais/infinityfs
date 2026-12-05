@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use infinityfs_core::{BackendRef, Engine, EngineOptions, Error, MetadataStore, Result, StorageBackend};
+use infinityfs_core::{BackendRef, Engine, EngineOptions, Error, MetadataStore, Result, StorageBackend, VersionPolicy};
 
 /// Backend em memória, compartilhável para inspecionar/adulterar o conteúdo.
 #[derive(Clone, Default)]
@@ -101,6 +101,11 @@ async fn gc_removes_only_unreferenced() {
     assert_eq!(be.objects.lock().unwrap().len(), 2);
 
     e.delete("/a").unwrap();
+    // "/a" continua recuperável (versão): nada sai do backend.
+    assert_eq!(e.gc().await.unwrap().0, 0);
+    assert_eq!(e.deleted_files("/").unwrap().len(), 1);
+    // Sem versionamento, o bloco exclusivo de "/a" é apagado.
+    e.set_version_policy(VersionPolicy { keep: 0, max_days: 0 }).unwrap();
     let (n, _) = e.gc().await.unwrap();
     assert_eq!(n, 1);
     assert_eq!(be.objects.lock().unwrap().len(), 1);
@@ -111,12 +116,31 @@ async fn gc_removes_only_unreferenced() {
 async fn overwrite_releases_old_chunks() {
     let be = MemBackend::default();
     let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), opts(100)).unwrap();
-    e.put_bytes(&pseudo_random(300, 1), "/f").await.unwrap();
+    let v1 = pseudo_random(300, 1);
+    e.put_bytes(&v1, "/f").await.unwrap();
     let v2 = pseudo_random(150, 2);
     e.put_bytes(&v2, "/f").await.unwrap();
     assert_eq!(e.get_bytes("/f").await.unwrap(), v2);
-    assert_eq!(e.gc().await.unwrap().0, 3);
+    // A versão anterior continua legível e segura os blocos dela.
+    let versions = e.versions("/f").unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(e.get_version_bytes(versions[0].id).await.unwrap(), v1);
+    assert_eq!(e.gc().await.unwrap().0, 0);
+    // Restaurar troca o conteúdo atual e guarda o v2 como versão.
+    e.restore_version(versions[0].id, None).unwrap();
+    assert_eq!(e.get_bytes("/f").await.unwrap(), v1);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("v2.bin");
+    let newest = e.versions("/f").unwrap()[0].id;
+    e.get_version_file(newest, &out).await.unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), v2);
+    // Apagadas as versões, os blocos que só elas usavam saem.
+    for v in e.versions("/f").unwrap() {
+        e.delete_version(v.id).unwrap();
+    }
+    assert_eq!(e.gc().await.unwrap().0, 2);
     assert_eq!(e.stats().unwrap().files, 1);
+    assert_eq!(e.get_bytes("/f").await.unwrap(), v1);
 }
 
 #[tokio::test]

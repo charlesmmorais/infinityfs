@@ -8,8 +8,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["telegram", "mount"]
+default = ["telegram", "http", "mount"]
 telegram = ["infinityfs-backends/telegram"]
+# Backends S3 e WebDAV.
+http = ["infinityfs-backends/http"]
 mount = ["infinityfs-vfs/winfsp", "infinityfs-vfs/fuse"]
 
 [dependencies]
@@ -18,6 +20,8 @@ infinityfs-backends.workspace = true
 infinityfs-vfs.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
+sha2.workspace = true
+hex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

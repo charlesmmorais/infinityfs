@@ -13,8 +13,9 @@ name = "infinityfs-gui"
 path = "src/main.rs"
 
 [features]
-default = ["telegram", "mount"]
+default = ["telegram", "http", "mount"]
 telegram = ["infinityfs-app/telegram", "infinityfs-backends/telegram"]
+http = ["infinityfs-app/http", "infinityfs-backends/http"]
 mount = ["infinityfs-app/mount"]
 
 [dependencies]

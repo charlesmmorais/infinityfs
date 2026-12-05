@@ -1,13 +1,16 @@
-// Criação de repositório (pasta local ou Telegram).
+// Criação de repositório (pasta local, Telegram, S3 ou WebDAV).
 
 import { useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, RepoInfo } from "./api";
+import { api, BackendKind, errorMessage, RepoInfo } from "./api";
+import { emptyS3, emptyWebDav, S3Fields, s3Problem, WebDavFields, webDavProblem } from "./RemoteFields";
 import { Modal, Spinner } from "./ui";
 
 export default function NewRepoDialog(props: { onCancel: () => void; onCreated: (r: RepoInfo) => void }) {
   const [name, setName] = useState("");
-  const [backend, setBackend] = useState<"local" | "telegram">("local");
+  const [backend, setBackend] = useState<BackendKind>("local");
+  const [s3, setS3] = useState(emptyS3);
+  const [webdav, setWebdav] = useState(emptyWebDav);
   const [blocksPath, setBlocksPath] = useState("");
   const [apiId, setApiId] = useState("");
   const [target, setTarget] = useState("me");
@@ -21,6 +24,14 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
     if (!name.trim()) return "Dê um nome ao repositório.";
     if (backend === "local" && !blocksPath) return "Escolha a pasta onde os blocos serão guardados.";
     if (backend === "telegram" && !/^\d+$/.test(apiId)) return "Informe o api_id (número) obtido em my.telegram.org.";
+    if (backend === "s3") {
+      const p = s3Problem(s3);
+      if (p) return p;
+    }
+    if (backend === "webdav") {
+      const p = webDavProblem(webdav);
+      if (p) return p;
+    }
     if (encrypt && [...pass].length < 12) return "A senha precisa ter pelo menos 12 caracteres.";
     if (encrypt && pass !== pass2) return "As senhas não conferem.";
     return null;
@@ -41,6 +52,8 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
         blocksPath: backend === "local" ? blocksPath : undefined,
         apiId: backend === "telegram" ? Number(apiId) : undefined,
         target: backend === "telegram" ? target : undefined,
+        s3: backend === "s3" ? s3 : undefined,
+        webdav: backend === "webdav" ? webdav : undefined,
         passphrase: encrypt ? pass : null,
       });
       props.onCreated(r);
@@ -77,13 +90,25 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
         <legend>Onde guardar os blocos</legend>
         <div className="segmented">
           <button className={backend === "local" ? "on" : ""} onClick={() => setBackend("local")}>
-            Pasta local / disco externo / rede
+            Pasta / disco
           </button>
           <button className={backend === "telegram" ? "on" : ""} onClick={() => setBackend("telegram")}>
             Telegram
           </button>
+          <button className={backend === "s3" ? "on" : ""} onClick={() => setBackend("s3")}>
+            S3
+          </button>
+          <button className={backend === "webdav" ? "on" : ""} onClick={() => setBackend("webdav")}>
+            WebDAV
+          </button>
         </div>
-        {backend === "local" ? (
+        <p className="muted small">
+          {backend === "local" && "Uma pasta no computador, num disco externo ou na rede (NAS)."}
+          {backend === "telegram" && "Mensagens Salvas ou um canal privado da sua conta do Telegram."}
+          {backend === "s3" && "AWS S3 ou compatível: Backblaze B2, Cloudflare R2, Wasabi, MinIO…"}
+          {backend === "webdav" && "Nextcloud, ownCloud, Synology/QNAP, Koofr, Box e outros servidores WebDAV."}
+        </p>
+        {backend === "local" && (
           <label>
             Pasta dos blocos
             <div className="row">
@@ -91,7 +116,8 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
               <button onClick={browse}>Escolher…</button>
             </div>
           </label>
-        ) : (
+        )}
+        {backend === "telegram" && (
           <>
             <div className="row">
               <label className="grow">
@@ -108,6 +134,11 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
               Salvas; ou um canal privado ("@canal"). O login é feito logo depois de criar.
             </p>
           </>
+        )}
+        {backend === "s3" && <S3Fields value={s3} onChange={setS3} disabled={busy} />}
+        {backend === "webdav" && <WebDavFields value={webdav} onChange={setWebdav} disabled={busy} />}
+        {(backend === "s3" || backend === "webdav") && (
+          <p className="muted small">Ao criar, um objeto de teste é gravado e apagado para conferir o acesso.</p>
         )}
       </fieldset>
 
