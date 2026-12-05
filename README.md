@@ -172,7 +172,38 @@ infinityfs login --phone +5561999999999
 infinityfs put .\Projetos --dest /projetos
 ```
 
-`--target me` usa as *Mensagens Salvas*; um canal privado mantém os blocos fora do seu chat pessoal.
+`--target me` usa as *Mensagens Salvas*. Para manter os blocos fora do seu chat pessoal, use um
+**canal privado** (crie-o no app do Telegram, só com você como membro):
+
+```powershell
+infinityfs telegram-chats                          # lista seus canais e grupos, com o id de cada um
+infinityfs migrate --backend telegram --target=-1001234567890
+```
+
+Canais públicos (`@nome`) também funcionam, mas qualquer pessoa que achar o nome vê e baixa os
+blocos (cifrados). Num repositório novo, crie com `--target me`, faça o login e use `migrate` para
+o canal (instantâneo com o repositório vazio).
+
+### Mudando o destino (migração)
+
+`migrate` move o repositório para outro destino — outro chat do Telegram, outra pasta ou outro
+backend — copiando os blocos exatamente como estão (cifrados; não é preciso decifrar nada):
+
+```powershell
+infinityfs migrate --backend telegram --target=-1001234567890   # Mensagens Salvas → canal privado
+infinityfs migrate --backend local --path E:\InfinityBlocks       # Telegram → HD externo
+infinityfs migrate --backend telegram --api-id 123456 --target=-100…  # pasta → Telegram (faça antes `login --api-id …`)
+```
+
+- Entre chats do Telegram os blocos são **encaminhados** em lotes de 100, sem baixar nem reenviar.
+- O índice só passa a usar o novo destino no fim. Se a migração for interrompida, repita o comando:
+  ela continua de onde parou, e até lá o repositório segue funcionando no destino antigo.
+- No fim, um backup novo do índice é enviado ao novo destino (o `restore` passa a usar ele).
+- `--delete-old` apaga do destino antigo os blocos e os backups do índice depois que tudo deu certo.
+  Sem ele, os dados antigos ficam onde estavam.
+
+Na interface gráfica: botão **Mudar destino…** no cartão do repositório (com a lista dos seus
+canais para escolher).
 
 ### Unidade virtual no Windows
 
@@ -236,6 +267,8 @@ Alterações feitas depois do último backup não estarão no índice restaurado
 | --- | --- |
 | `init` | Cria o repositório (backend, senha, tamanho de bloco, compressão) |
 | `login` | Autentica no Telegram e salva a sessão |
+| `telegram-chats` | Lista seus canais e grupos (para usar um canal privado como destino) |
+| `migrate --backend … [--delete-old]` | Muda o destino dos blocos copiando tudo (retomável) |
 | `put <origens…> --dest /pasta` | Envia arquivos/pastas (blocos repetidos não são reenviados) |
 | `get <caminho> [destino]` | Baixa arquivo ou pasta, conferindo o hash |
 | `ls [prefixo] [-l]` | Lista arquivos |

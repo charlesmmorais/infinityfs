@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use infinityfs_app::{default_repo, human, BackendConfig, TelegramNotAuthorized, CACHE_DIR, DB_FILE, MACHINE_KEYS};
 #[cfg(feature = "telegram")]
-use infinityfs_app::{connect_telegram, SESSION_FILE};
+use infinityfs_app::SESSION_FILE;
 use infinityfs_core::engine::DEFAULT_CHUNK_SIZE;
 use infinityfs_core::{
     normalize_path, restore_index, BackupOutcome, Engine, EngineOptions, Error as CoreError, MetadataStore, RepoLock,
@@ -48,8 +48,9 @@ enum Cmd {
         /// [telegram] api_id obtido em https://my.telegram.org.
         #[arg(long, env = "TG_API_ID")]
         api_id: Option<i32>,
-        /// [telegram] Destino: "me" (Mensagens Salvas) ou "@canal".
-        #[arg(long, default_value = "me")]
+        /// [telegram] Destino: "me" (Mensagens Salvas), "@canal" ou o id de um canal
+        /// privado (veja `telegram-chats`).
+        #[arg(long, default_value = "me", allow_hyphen_values = true)]
         target: String,
         /// Tamanho dos blocos em MiB.
         #[arg(long, default_value_t = (DEFAULT_CHUNK_SIZE / 1024 / 1024) as u32)]
@@ -70,6 +71,9 @@ enum Cmd {
         /// api_hash obtido em https://my.telegram.org (não é salvo).
         #[arg(long, env = "TG_API_HASH", hide_env_values = true)]
         api_hash: String,
+        /// api_id, se o repositório ainda não usa o Telegram (para migrar para ele depois).
+        #[arg(long, env = "TG_API_ID")]
+        api_id: Option<i32>,
     },
     /// Envia arquivos ou pastas.
     Put {
@@ -129,8 +133,9 @@ enum Cmd {
         /// [telegram] api_id obtido em https://my.telegram.org.
         #[arg(long, env = "TG_API_ID")]
         api_id: Option<i32>,
-        /// [telegram] Destino: "me" (Mensagens Salvas) ou "@canal".
-        #[arg(long, default_value = "me")]
+        /// [telegram] Destino: "me" (Mensagens Salvas), "@canal" ou o id de um canal
+        /// privado (veja `telegram-chats`).
+        #[arg(long, default_value = "me", allow_hyphen_values = true)]
         target: String,
         /// Substitui um índice existente (o atual é renomeado para index.db.bak-<data>).
         #[arg(long)]
@@ -152,6 +157,31 @@ enum Cmd {
         allow_other: bool,
         #[command(flatten)]
         cache: CacheArgs,
+    },
+    /// Lista os canais e grupos da conta do Telegram (para usar um canal privado como destino).
+    #[cfg(feature = "telegram")]
+    TelegramChats {
+        /// api_id, se o repositório ainda não usa o Telegram.
+        #[arg(long, env = "TG_API_ID")]
+        api_id: Option<i32>,
+    },
+    /// Muda o destino dos blocos (outro chat do Telegram, outra pasta ou outro
+    /// backend), copiando tudo. Pode ser interrompida e retomada.
+    Migrate {
+        #[arg(long, value_enum)]
+        backend: BackendKind,
+        /// [local] Nova pasta dos blocos.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// [telegram] api_id (padrão: o atual, se o repositório já usa o Telegram).
+        #[arg(long, env = "TG_API_ID")]
+        api_id: Option<i32>,
+        /// [telegram] Novo destino: id do canal privado, "@canal" ou "me".
+        #[arg(long, allow_hyphen_values = true)]
+        target: Option<String>,
+        /// Depois de concluir, apaga do destino antigo os blocos e os backups do índice.
+        #[arg(long)]
+        delete_old: bool,
     },
     /// Mostra ou esvazia o cache de blocos em disco.
     Cache {
@@ -217,9 +247,8 @@ async fn run(cli: Cli) -> Result<()> {
         }
 
         #[cfg(feature = "telegram")]
-        Cmd::Login { phone, api_hash } => {
-            let meta = open_meta(&repo)?;
-            let tg = connect_telegram(&repo, &meta).await?;
+        Cmd::Login { phone, api_hash, api_id } => {
+            let tg = infinityfs_app::telegram_for(&repo, api_id).await?;
             if tg.is_authorized().await? {
                 println!("Já existe uma sessão ativa neste repositório.");
                 return Ok(());
@@ -427,6 +456,75 @@ async fn run(cli: Cli) -> Result<()> {
             let mut target = infinityfs_app::mount::MountTarget::new(mount_point);
             target.allow_other = allow_other;
             mount(&repo, target, cache, backup).await?;
+        }
+
+        #[cfg(feature = "telegram")]
+        Cmd::TelegramChats { api_id } => {
+            let tg = infinityfs_app::telegram_for(&repo, api_id).await?;
+            if !tg.is_authorized().await? {
+                bail!("sessão do Telegram não autorizada — rode `{} login --phone +55...`", cmd(&repo));
+            }
+            let chats = tg.list_chats().await?;
+            if chats.is_empty() {
+                println!("Nenhum canal ou grupo. Crie um canal privado no app do Telegram e rode de novo.");
+            }
+            for c in &chats {
+                println!(
+                    "{:>16}  {:<5}  {}{}{}",
+                    c.id,
+                    c.kind,
+                    c.title,
+                    c.username.as_ref().map(|u| format!("  (@{u}, público)")).unwrap_or_default(),
+                    if c.can_post { "" } else { "  [sem permissão para publicar]" }
+                );
+            }
+            if !chats.is_empty() {
+                println!("
+Para usar um deles: {} migrate --backend telegram --target=<id>", cmd(&repo));
+            }
+        }
+
+        Cmd::Migrate { backend, path, api_id, target, delete_old } => {
+            let _lock = RepoLock::acquire(&repo)?;
+            let current = infinityfs_app::read_backend_config(&open_meta(&repo)?)?;
+            let api_id = api_id.or(match &current {
+                BackendConfig::Telegram { api_id, .. } => Some(*api_id),
+                _ => None,
+            });
+            if matches!(backend, BackendKind::Local) && path.is_none() {
+                bail!("informe a nova pasta: --path <pasta>");
+            }
+            #[cfg(feature = "telegram")]
+            if matches!(backend, BackendKind::Telegram) && target.is_none() {
+                bail!("informe o destino: --target=<id> (veja `{} telegram-chats`) ou --target @canal", cmd(&repo));
+            }
+            let new = backend_config(backend, path, api_id, target.as_deref().unwrap_or("me"))?;
+            if let Some(dest) = infinityfs_app::migrate::pending_migration(&repo)? {
+                println!("Retomando a migração para {dest}.");
+            }
+            let last = std::sync::Mutex::new(std::time::Instant::now());
+            let r = infinityfs_app::migrate::migrate(&repo, &new, read_passphrase, delete_old, |p| {
+                let mut last = last.lock().unwrap();
+                if p.done == p.total || last.elapsed() >= std::time::Duration::from_secs(1) {
+                    *last = std::time::Instant::now();
+                    print!("
+{}/{} bloco(s) copiado(s), {}   ", p.done, p.total, human(p.bytes));
+                    std::io::stdout().flush().ok();
+                }
+            })
+            .await
+            .map_err(|e| login_hint(&repo, e))?;
+            println!();
+            println!(
+                "Migração concluída: {} bloco(s){}. O repositório agora usa o novo destino e o backup do índice foi enviado para lá.",
+                r.copied,
+                if r.forwarded { " encaminhados dentro do Telegram" } else { " copiados" }
+            );
+            if delete_old {
+                println!("Destino antigo: {} item(ns) apagado(s), {} falha(s).", r.deleted_old, r.delete_failures);
+            } else {
+                println!("Os dados antigos continuam no destino anterior (apague-os manualmente se quiser liberar espaço).");
+            }
         }
 
         Cmd::Cache { clear } => {

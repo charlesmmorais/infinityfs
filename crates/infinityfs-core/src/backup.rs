@@ -38,7 +38,7 @@ use crate::backend::{BackendRef, StorageBackend};
 use crate::codec::{sha256_hex, ChunkCodec};
 use crate::engine::{Engine, META_COMPRESSION, META_FORMAT, META_SALT, META_VERIFIER};
 use crate::keys::MasterKey;
-use crate::metadata::now;
+use crate::metadata::{now, MetadataStore};
 use crate::{Error, Result};
 
 pub const MANIFEST_NAME: &str = "ifsmanifest";
@@ -83,6 +83,16 @@ impl Snapshot {
             parts: if f[5].is_empty() { Vec::new() } else { f[5].split(',').map(str::to_owned).collect() },
         })
     }
+}
+
+/// Tudo o que o backup do índice guardou no backend (manifesto e partes dos
+/// snapshots), por exemplo para limpar o backend antigo após uma migração.
+pub fn backup_refs(meta: &MetadataStore) -> Result<Vec<BackendRef>> {
+    let mut refs: Vec<BackendRef> = meta.get_meta_str(META_MANIFEST_REF)?.into_iter().collect();
+    for s in parse_manifest(&meta.get_meta_str(META_MANIFEST)?.unwrap_or_default()) {
+        refs.extend(s.parts);
+    }
+    Ok(refs)
 }
 
 fn parse_manifest(text: &str) -> Vec<Snapshot> {

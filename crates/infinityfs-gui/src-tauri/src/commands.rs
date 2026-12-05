@@ -260,7 +260,14 @@ struct LoginEvent {
 /// Inicia o login; o progresso chega pelo evento `telegram-login` e as
 /// respostas (código, senha) vão por [`telegram_login_answer`].
 #[tauri::command]
-pub async fn telegram_login_start(app: AppHandle, state: State<'_, AppState>, repo: String, phone: String, api_hash: String) -> CmdResult<()> {
+pub async fn telegram_login_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repo: String,
+    phone: String,
+    api_hash: String,
+    api_id: Option<i32>,
+) -> CmdResult<()> {
     #[cfg(feature = "telegram")]
     {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -275,12 +282,7 @@ pub async fn telegram_login_start(app: AppHandle, state: State<'_, AppState>, re
                 tokio::task::block_in_place(|| rx.lock().unwrap().recv().unwrap_or_default())
             };
             let r: anyhow::Result<String> = async {
-                let repo = PathBuf::from(repo);
-                let cfg = infinityfs_app::read_backend_config(&infinityfs_app::open_meta(&repo)?)?;
-                let BackendConfig::Telegram { api_id, target } = cfg else {
-                    anyhow::bail!("este repositório não usa o backend telegram");
-                };
-                let tg = infinityfs_app::telegram_backend(&repo, api_id, &target).await?;
+                let tg = infinityfs_app::telegram_for(Path::new(&repo), api_id).await?;
                 if tg.is_authorized().await? {
                     return Ok("(sessão já ativa)".into());
                 }
@@ -296,7 +298,7 @@ pub async fn telegram_login_start(app: AppHandle, state: State<'_, AppState>, re
     }
     #[cfg(not(feature = "telegram"))]
     {
-        let _ = (app, state, repo, phone, api_hash);
+        let _ = (app, state, repo, phone, api_hash, api_id);
         Err(CmdError::new("error", "esta compilação não inclui o backend Telegram"))
     }
 }
@@ -311,6 +313,128 @@ pub fn telegram_login_answer(state: State<'_, AppState>, value: String) -> CmdRe
 #[tauri::command]
 pub fn telegram_login_cancel(state: State<'_, AppState>) {
     state.login.lock().unwrap().take();
+}
+
+// ---- canais do Telegram e migração ------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatDto {
+    id: i64,
+    title: String,
+    kind: &'static str,
+    username: Option<String>,
+    can_post: bool,
+}
+
+/// Canais e grupos da conta logada na sessão do repositório.
+#[tauri::command]
+pub async fn telegram_chats(repo: String, api_id: Option<i32>) -> CmdResult<Vec<ChatDto>> {
+    #[cfg(feature = "telegram")]
+    {
+        let tg = infinityfs_app::telegram_for(Path::new(&repo), api_id).await?;
+        if !tg.is_authorized().await? {
+            return Err(anyhow::Error::from(infinityfs_app::TelegramNotAuthorized).into());
+        }
+        Ok(tg
+            .list_chats()
+            .await?
+            .into_iter()
+            .map(|c| ChatDto { id: c.id, title: c.title, kind: c.kind, username: c.username, can_post: c.can_post })
+            .collect())
+    }
+    #[cfg(not(feature = "telegram"))]
+    {
+        let _ = (repo, api_id);
+        Err(CmdError::new("error", "esta compilação não inclui o backend Telegram"))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrateReq {
+    /// `local` ou `telegram`.
+    backend: String,
+    path: Option<String>,
+    api_id: Option<i32>,
+    target: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrateEvent {
+    done: u64,
+    total: u64,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrateResult {
+    copied: u64,
+    total: u64,
+    forwarded: bool,
+    deleted_old: u64,
+    delete_failures: u64,
+}
+
+/// Muda o destino dos blocos de um repositório fechado; o progresso chega
+/// pelo evento `migrate-progress`.
+#[tauri::command]
+pub async fn migrate_repo(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    req: MigrateReq,
+    passphrase: Option<String>,
+    delete_old: bool,
+) -> CmdResult<MigrateResult> {
+    let repo = PathBuf::from(&path);
+    if state.peek().is_some_and(|s| s.repo == repo) {
+        return Err(CmdError::new("error", "feche o repositório antes de mudar o destino"));
+    }
+    let current = infinityfs_app::read_backend_config(&infinityfs_app::open_meta(&repo)?)?;
+    let cfg = match req.backend.as_str() {
+        "local" => BackendConfig::Local {
+            path: req.path.filter(|p| !p.trim().is_empty()).ok_or_else(|| CmdError::new("error", "escolha a nova pasta"))?.into(),
+        },
+        "telegram" => BackendConfig::Telegram {
+            api_id: req
+                .api_id
+                .or(match &current {
+                    BackendConfig::Telegram { api_id, .. } => Some(*api_id),
+                    _ => None,
+                })
+                .ok_or_else(|| CmdError::new("error", "informe o api_id do Telegram"))?,
+            target: req.target.filter(|t| !t.trim().is_empty()).ok_or_else(|| CmdError::new("error", "escolha o chat"))?,
+        },
+        other => return Err(CmdError::new("error", format!("backend desconhecido: {other}"))),
+    };
+    let _lock = RepoLock::acquire(&repo)?;
+    let r = infinityfs_app::migrate::migrate(
+        &repo,
+        &cfg,
+        || passphrase.filter(|p| !p.is_empty()).ok_or_else(|| anyhow!(CmdErrorMarker::PassphraseRequired)),
+        delete_old,
+        |p| {
+            let _ = app.emit("migrate-progress", MigrateEvent { done: p.done, total: p.total, bytes: p.bytes });
+        },
+    )
+    .await
+    .map_err(|e| {
+        if e.is::<CmdErrorMarker>() {
+            CmdError::new("passphraseRequired", "este repositório é cifrado: informe a senha")
+        } else {
+            e.into()
+        }
+    })?;
+    Ok(MigrateResult {
+        copied: r.copied,
+        total: r.total,
+        forwarded: r.forwarded,
+        deleted_old: r.deleted_old,
+        delete_failures: r.delete_failures,
+    })
 }
 
 // ---- monitor ---------------------------------------------------------------------

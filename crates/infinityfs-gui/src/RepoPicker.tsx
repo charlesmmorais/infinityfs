@@ -5,6 +5,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, backendLabel, errorCode, errorMessage, fmtTime, human, RepoInfo } from "./api";
 import NewRepoDialog from "./NewRepoDialog";
 import LoginDialog from "./LoginDialog";
+import MigrateDialog from "./MigrateDialog";
 import { Modal, Spinner, useToast } from "./ui";
 import logo from "./logo.svg";
 
@@ -23,7 +24,8 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
   const [extra, setExtra] = useState<string[]>(loadExtra);
   const [creating, setCreating] = useState(false);
   const [unlocking, setUnlocking] = useState<RepoInfo | null>(null);
-  const [login, setLogin] = useState<RepoInfo | null>(null);
+  const [login, setLogin] = useState<{ repo: RepoInfo; apiId?: number } | null>(null);
+  const [migrating, setMigrating] = useState<RepoInfo | null>(null);
   const toast = useToast();
 
   const reload = useCallback(async () => {
@@ -62,7 +64,7 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
       const code = errorCode(e);
       if (code === "telegramLogin") {
         setUnlocking(null);
-        setLogin(r);
+        setLogin({ repo: r });
         toast("info", "Faça login no Telegram para abrir este repositório.");
       } else if (code === "passphraseRequired") {
         setUnlocking(r);
@@ -139,8 +141,11 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
                   </button>
                 )}
                 {r.backend === "telegram" && r.telegramLoggedIn === false && (
-                  <button onClick={() => setLogin(r)}>Login no Telegram</button>
+                  <button onClick={() => setLogin({ repo: r })}>Login no Telegram</button>
                 )}
+                <button disabled={!r.initialized || !!r.error} onClick={() => setMigrating(r)} title="Mover os blocos para outro chat do Telegram ou outra pasta">
+                  Mudar destino…
+                </button>
                 <button
                   className="primary"
                   disabled={!r.initialized || !!r.error}
@@ -163,14 +168,25 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
           onCreated={(r) => {
             setCreating(false);
             reload();
-            if (r.backend === "telegram") setLogin(r);
+            if (r.backend === "telegram") setLogin({ repo: r });
             else toast("success", `Repositório ${r.name} criado.`);
+          }}
+        />
+      )}
+      {migrating && (
+        <MigrateDialog
+          repo={migrating}
+          onNeedLogin={(apiId) => setLogin({ repo: migrating, apiId })}
+          onClose={(changed) => {
+            setMigrating(null);
+            if (changed) reload();
           }}
         />
       )}
       {login && (
         <LoginDialog
-          repo={login}
+          repo={login.repo}
+          apiId={login.apiId}
           onClose={() => {
             setLogin(null);
             reload();

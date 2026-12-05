@@ -20,7 +20,7 @@ pub mod metadata;
 
 pub use activity::{Activity, ActivitySnapshot, Counters, LogEntry, LogLevel, Transfer, TransferKind};
 pub use backend::{BackendRef, StorageBackend};
-pub use backup::{restore_index, BackupOutcome, BackupStatus, RestoreOutcome, Snapshot};
+pub use backup::{backup_refs, restore_index, BackupOutcome, BackupStatus, RestoreOutcome, Snapshot};
 pub use codec::ChunkCodec;
 pub use disk_cache::DiskCache;
 pub use engine::{ChunkMap, Engine, EngineOptions, PutStats, Upload, VerifyReport};

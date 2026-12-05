@@ -717,3 +717,21 @@ table.files .num {
     grid-column: auto;
   }
 }
+
+.chat-list {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 12px;
+  max-height: 240px;
+  overflow: auto;
+  margin: 8px 0;
+}
+.chat-list label.check {
+  padding: 4px 0;
+}
+.chat-list label.disabled {
+  opacity: 0.55;
+}
+.card .row.end {
+  flex-wrap: wrap;
+}

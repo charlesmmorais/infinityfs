@@ -642,6 +642,80 @@ impl MetadataStore {
         Ok(hex::encode(h.finalize()))
     }
 
+    // ---- migração de backend ------------------------------------------------
+    //
+    // Os blocos são copiados para o novo backend e cada nova referência fica na
+    // tabela `migration`; o índice só passa a apontar para elas em
+    // `migration_finish`. Uma migração interrompida é retomada de onde parou.
+
+    /// Inicia (ou retoma) a migração para o destino `dest` (descrição
+    /// estável do novo backend). Um destino diferente recomeça do zero.
+    pub fn migration_begin(&self, dest: &str) -> Result<()> {
+        self.conn.execute_batch("CREATE TABLE IF NOT EXISTS migration (hash TEXT PRIMARY KEY, new_ref TEXT NOT NULL)")?;
+        if self.get_meta_str("migration.dest")?.as_deref() != Some(dest) {
+            self.conn.execute("DELETE FROM migration", [])?;
+            self.set_meta("migration.dest", dest)?;
+        }
+        Ok(())
+    }
+
+    /// Destino de uma migração iniciada e não concluída.
+    pub fn migration_dest(&self) -> Result<Option<String>> {
+        self.get_meta_str("migration.dest")
+    }
+
+    /// Blocos ainda não copiados.
+    pub fn migration_pending(&self) -> Result<Vec<ChunkEntry>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT * FROM chunks WHERE hash NOT IN (SELECT hash FROM migration) ORDER BY rowid")?;
+        let rows = stmt.query_map([], chunk_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn migration_record(&self, hash: &str, new_ref: &str) -> Result<()> {
+        self.conn
+            .execute("INSERT OR REPLACE INTO migration(hash, new_ref) VALUES(?1, ?2)", params![hash, new_ref])?;
+        Ok(())
+    }
+
+    /// (blocos já copiados, total de blocos).
+    pub fn migration_progress(&self) -> Result<(u64, u64)> {
+        let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
+        let done: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM chunks WHERE hash IN (SELECT hash FROM migration)", [], |r| r.get(0))?;
+        Ok((done as u64, total as u64))
+    }
+
+    /// Conclui: todos os blocos passam a apontar para o novo backend e o
+    /// estado do backup do índice (que vivia no backend antigo) é zerado.
+    /// Devolve as referências antigas dos blocos, para limpeza opcional.
+    pub fn migration_finish(&mut self) -> Result<Vec<String>> {
+        let tx = self.conn.transaction()?;
+        let missing: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM chunks WHERE hash NOT IN (SELECT hash FROM migration)",
+            [],
+            |r| r.get(0),
+        )?;
+        if missing > 0 {
+            return Err(Error::Config(format!("{missing} bloco(s) ainda não foram copiados")));
+        }
+        let old: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT backend_ref FROM chunks")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        tx.execute(
+            "UPDATE chunks SET backend_ref = (SELECT new_ref FROM migration m WHERE m.hash = chunks.hash)",
+            [],
+        )?;
+        tx.execute("DELETE FROM meta WHERE key LIKE 'backup.%' OR key = 'migration.dest'", [])?;
+        tx.execute_batch("DROP TABLE migration")?;
+        tx.commit()?;
+        Ok(old)
+    }
+
     // ---- estatísticas -------------------------------------------------------
 
     pub fn stats(&self) -> Result<Stats> {

@@ -31,6 +31,8 @@ fn main() {
             commands::telegram_login_start,
             commands::telegram_login_answer,
             commands::telegram_login_cancel,
+            commands::telegram_chats,
+            commands::migrate_repo,
             commands::status,
             commands::list_dir,
             commands::mkdir,

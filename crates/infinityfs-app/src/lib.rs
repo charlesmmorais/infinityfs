@@ -13,6 +13,7 @@ use infinityfs_backends::LocalBackend;
 use infinityfs_core::{BackupOutcome, DiskCache, Engine, EngineOptions, MetadataStore, StorageBackend};
 use infinityfs_vfs::{staging_dir, Vfs, DEFAULT_CAPACITY};
 
+pub mod migrate;
 #[cfg(feature = "mount")]
 pub mod mount;
 
@@ -187,6 +188,21 @@ pub async fn connect_telegram(repo: &Path, meta: &MetadataStore) -> Result<infin
         BackendConfig::Telegram { api_id, target } => telegram_backend(repo, api_id, &target).await,
         _ => bail!("este repositório não usa o backend telegram"),
     }
+}
+
+/// Conexão ao Telegram com a sessão do repositório: com o `api_id` do índice
+/// ou, se o repositório ainda não usa o Telegram (para migrar para ele), com
+/// o informado. Não exige login.
+#[cfg(feature = "telegram")]
+pub async fn telegram_for(repo: &Path, api_id: Option<i32>) -> Result<infinityfs_backends::TelegramBackend> {
+    let cfg = read_backend_config(&open_meta(repo)?)?;
+    let (id, target) = match (cfg, api_id) {
+        (BackendConfig::Telegram { api_id, target }, None) => (api_id, target),
+        (BackendConfig::Telegram { target, .. }, Some(id)) => (id, target),
+        (_, Some(id)) => (id, "me".into()),
+        (_, None) => bail!("este repositório não usa o Telegram: informe o api_id (na linha de comando: --api-id ou TG_API_ID)"),
+    };
+    telegram_backend(repo, id, &target).await
 }
 
 #[cfg(feature = "telegram")]

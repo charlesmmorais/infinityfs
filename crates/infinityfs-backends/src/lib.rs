@@ -8,4 +8,4 @@ pub mod telegram_session;
 
 pub use local::LocalBackend;
 #[cfg(feature = "telegram")]
-pub use telegram::{Target as TelegramTarget, TelegramBackend};
+pub use telegram::{ChatHandle, ChatInfo, Target as TelegramTarget, TelegramBackend};

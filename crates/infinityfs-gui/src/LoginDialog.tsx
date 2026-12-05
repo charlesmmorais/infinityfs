@@ -8,7 +8,7 @@ import { Modal, Spinner } from "./ui";
 
 type Stage = "start" | "waiting" | "code" | "password" | "done" | "error";
 
-export default function LoginDialog(props: { repo: RepoInfo; onClose: () => void }) {
+export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onClose: () => void }) {
   const [stage, setStage] = useState<Stage>("start");
   const [detail, setDetail] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
@@ -35,7 +35,7 @@ export default function LoginDialog(props: { repo: RepoInfo; onClose: () => void
     setStage("waiting");
     setDetail(null);
     try {
-      await api.loginStart(props.repo.path, phone.trim(), apiHash.trim());
+      await api.loginStart(props.repo.path, phone.trim(), apiHash.trim(), props.apiId);
     } catch (e) {
       setStage("error");
       setDetail(errorMessage(e));
@@ -118,6 +118,10 @@ export default function LoginDialog(props: { repo: RepoInfo; onClose: () => void
       body = (
         <>
           <p className="success">Login feito como {detail}.</p>
+          <p className="muted small">
+            Para guardar os blocos num canal privado em vez das Mensagens Salvas, use “Mudar destino” no cartão do
+            repositório.
+          </p>
           <p className="warn small">
             O arquivo telegram.session na pasta do repositório dá acesso total à sua conta do Telegram — proteja-o.
           </p>

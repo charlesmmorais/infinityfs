@@ -1,7 +1,8 @@
 //! Backend Telegram (MTProto via `grammers`).
 //!
 //! Cada bloco vira um documento enviado para um chat de destino — por padrão
-//! as "Mensagens Salvas" da própria conta, ou um canal privado (`@nome`).
+//! as "Mensagens Salvas" da própria conta, ou um canal/grupo, público (`@nome`)
+//! ou privado (pelo id, ex.: `-1001234567890`; veja [`TelegramBackend::list_chats`]).
 //! A referência guardada nos metadados é o id da mensagem.
 //!
 //! Requer um `api_id`/`api_hash` próprios, obtidos em <https://my.telegram.org>.
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use grammers_client::message::InputMessage;
 use grammers_client::session::types::PeerRef;
+use grammers_client::peer::Peer;
 use grammers_client::{Client, SenderPool, SignInError};
 
 use crate::telegram_session::FileSession;
@@ -33,11 +35,21 @@ pub enum Target {
     SavedMessages,
     /// Canal ou grupo por nome de usuário (sem o `@`).
     Username(String),
+    /// Canal ou grupo (inclusive privado) pelo id no formato da Bot API
+    /// (canais e supergrupos começam com `-100`).
+    Chat(i64),
 }
 
 impl Target {
+    /// `me` (Mensagens Salvas), `@nome`/`nome`, ou um id numérico (`-100…`,
+    /// opcionalmente com o prefixo `id:`).
     pub fn parse(s: &str) -> Self {
-        match s.trim() {
+        let s = s.trim();
+        let id = s.strip_prefix("id:").unwrap_or(s);
+        if let Ok(id) = id.parse::<i64>() {
+            return Target::Chat(id);
+        }
+        match s {
             "" | "me" | "self" | "saved" => Target::SavedMessages,
             other => Target::Username(other.trim_start_matches('@').to_owned()),
         }
@@ -47,9 +59,26 @@ impl Target {
         match self {
             Target::SavedMessages => "me".into(),
             Target::Username(u) => format!("@{u}"),
+            Target::Chat(id) => id.to_string(),
         }
     }
 }
+
+/// Um canal ou grupo da conta, para escolher o destino.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatInfo {
+    /// Id no formato da Bot API (use como destino).
+    pub id: i64,
+    pub title: String,
+    /// `canal` ou `grupo`.
+    pub kind: &'static str,
+    pub username: Option<String>,
+    /// A conta pode publicar ali (grupos: sim; canais: dono/administrador).
+    pub can_post: bool,
+}
+
+/// Chat já resolvido, para encaminhar blocos (ver [`TelegramBackend::forward_to`]).
+pub struct ChatHandle(PeerRef);
 
 pub struct TelegramBackend {
     client: Client,
@@ -98,7 +127,13 @@ impl TelegramBackend {
 
     /// Resolve o chat de destino. Precisa ser chamado (uma vez) após o login.
     pub async fn resolve_target(&mut self) -> Result<()> {
-        let peer = match &self.target {
+        let target = self.target.clone();
+        self.peer = Some(self.resolve(&target).await?);
+        Ok(())
+    }
+
+    async fn resolve(&self, target: &Target) -> Result<PeerRef> {
+        Ok(match target {
             // A referência genérica "eu" (InputPeerSelf) serve para enviar, mas o
             // grammers descarta, em `get_messages_by_id`, mensagens cujo chat não
             // é exatamente o pedido — e elas voltam com o id real do usuário.
@@ -122,9 +157,62 @@ impl TelegramBackend {
                     .map_err(backend_err)?
                     .ok_or_else(|| backend_err(format!("sem acesso ao chat @{name}")))?
             }
-        };
-        self.peer = Some(peer);
-        Ok(())
+            // Chats privados não têm nome público: procura entre as conversas da conta.
+            Target::Chat(id) => {
+                let mut dialogs = self.client.iter_dialogs();
+                loop {
+                    let Some(d) = dialogs.next().await.map_err(backend_err)? else {
+                        return Err(backend_err(format!(
+                            "chat {id} não encontrado entre as suas conversas (veja `infinityfs telegram-chats`)"
+                        )));
+                    };
+                    if d.peer().id().bot_api_dialog_id() == Some(*id) {
+                        break d
+                            .peer()
+                            .to_ref()
+                            .await
+                            .map_err(backend_err)?
+                            .ok_or_else(|| backend_err(format!("sem acesso ao chat {id}")))?;
+                    }
+                }
+            }
+        })
+    }
+
+    /// Canais e grupos da conta (para escolher um destino privado).
+    pub async fn list_chats(&self) -> Result<Vec<ChatInfo>> {
+        let mut out = Vec::new();
+        let mut dialogs = self.client.iter_dialogs();
+        while let Some(d) = dialogs.next().await.map_err(backend_err)? {
+            let peer = d.peer();
+            let Some(id) = peer.id().bot_api_dialog_id() else { continue };
+            let (kind, can_post) = match peer {
+                Peer::Channel(c) => ("canal", c.admin_rights().is_some_and(|r| r.post_messages)),
+                Peer::Group(_) => ("grupo", true),
+                _ => continue,
+            };
+            out.push(ChatInfo {
+                id,
+                title: peer.name().unwrap_or("(sem nome)").to_owned(),
+                kind,
+                username: peer.username().map(str::to_owned),
+                can_post,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Resolve outro chat da mesma conta (destino de [`forward_to`](Self::forward_to)).
+    pub async fn resolve_chat(&self, target: &Target) -> Result<ChatHandle> {
+        Ok(ChatHandle(self.resolve(target).await?))
+    }
+
+    /// Encaminha até 100 blocos do chat atual para `dest`, sem baixar nem
+    /// reenviar. Devolve a nova referência de cada um (`None` se falhou).
+    pub async fn forward_to(&self, dest: &ChatHandle, refs: &[BackendRef]) -> Result<Vec<Option<BackendRef>>> {
+        let ids = refs.iter().map(|r| parse_ref(r)).collect::<Result<Vec<i32>>>()?;
+        let msgs = self.client.forward_messages(dest.0, &ids, self.peer()?).await.map_err(backend_err)?;
+        Ok(msgs.into_iter().map(|m| m.map(|m| m.id().to_string())).collect())
     }
 
     fn peer(&self) -> Result<PeerRef> {
@@ -228,5 +316,23 @@ impl StorageBackend for TelegramBackend {
 
     fn max_object_size(&self) -> u64 {
         TELEGRAM_MAX_FILE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Target;
+
+    #[test]
+    fn target_parsing() {
+        assert_eq!(Target::parse("me"), Target::SavedMessages);
+        assert_eq!(Target::parse(""), Target::SavedMessages);
+        assert_eq!(Target::parse("@canal"), Target::Username("canal".into()));
+        assert_eq!(Target::parse("canal"), Target::Username("canal".into()));
+        assert_eq!(Target::parse("-1001234567890"), Target::Chat(-1001234567890));
+        assert_eq!(Target::parse("id:-1001234567890"), Target::Chat(-1001234567890));
+        for t in ["me", "@canal", "-1001234567890"] {
+            assert_eq!(Target::parse(&Target::parse(t).as_config()), Target::parse(t));
+        }
     }
 }

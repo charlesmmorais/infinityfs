@@ -93,6 +93,29 @@ export interface VerifyResult {
   failures: [string, string][];
 }
 
+export interface Chat {
+  id: number;
+  title: string;
+  kind: "canal" | "grupo";
+  username: string | null;
+  canPost: boolean;
+}
+
+export interface MigrateReq {
+  backend: "local" | "telegram";
+  path?: string;
+  apiId?: number;
+  target?: string;
+}
+
+export interface MigrateResult {
+  copied: number;
+  total: number;
+  forwarded: boolean;
+  deletedOld: number;
+  deleteFailures: number;
+}
+
 export interface MountPoints {
   supported: boolean;
   free: string[];
@@ -121,8 +144,11 @@ export const api = {
   openRepo: (path: string, passphrase: string | null) => invoke<void>("open_repo", { path, passphrase }),
   closeRepo: (force: boolean) => invoke<void>("close_repo", { force }),
   exitApp: () => invoke<void>("exit_app"),
-  loginStart: (repo: string, phone: string, apiHash: string) =>
-    invoke<void>("telegram_login_start", { repo, phone, apiHash }),
+  loginStart: (repo: string, phone: string, apiHash: string, apiId?: number) =>
+    invoke<void>("telegram_login_start", { repo, phone, apiHash, apiId: apiId ?? null }),
+  telegramChats: (repo: string, apiId?: number) => invoke<Chat[]>("telegram_chats", { repo, apiId: apiId ?? null }),
+  migrateRepo: (path: string, req: MigrateReq, passphrase: string | null, deleteOld: boolean) =>
+    invoke<MigrateResult>("migrate_repo", { path, req, passphrase, deleteOld }),
   loginAnswer: (value: string) => invoke<void>("telegram_login_answer", { value }),
   loginCancel: () => invoke<void>("telegram_login_cancel"),
   status: (logAfter: number) => invoke<Status>("status", { logAfter }),
