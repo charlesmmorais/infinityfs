@@ -63,10 +63,10 @@ jobs:
           lipo -info dist/infinityfs
       - name: A libfuse precisa estar ligada de forma fraca
         run: |
-          app="$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app | head -1)"
-          for bin in dist/infinityfs "$app/Contents/MacOS/infinityfs-gui"; do
+          # O Tauri apaga o .app depois de gerar o .dmg; o binário universal fica aqui.
+          for bin in dist/infinityfs target/universal-apple-darwin/release/infinityfs-gui; do
             echo "== $bin"
-            otool -l "$bin" | grep -B1 -A3 'libfuse' | tee /tmp/otool.txt
+            otool -l "$bin" | grep -B2 'name .*libfuse' | tee /tmp/otool.txt
             grep -q LC_LOAD_WEAK_DYLIB /tmp/otool.txt || { echo "libfuse não está ligada de forma fraca"; exit 1; }
           done
       - name: Sem o macFUSE, abre e avisa ao montar
