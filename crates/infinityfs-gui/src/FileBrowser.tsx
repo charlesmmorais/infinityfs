@@ -9,6 +9,7 @@ import SyncDialog from "./SyncDialog";
 import TrashDialog from "./TrashDialog";
 import { Modal, Spinner, useToast } from "./ui";
 import VersionsDialog from "./VersionsDialog";
+import { t } from "./i18n";
 
 export default function FileBrowser({ status }: { status: Status }) {
   const [cwd, setCwd] = useState("/");
@@ -50,7 +51,7 @@ export default function FileBrowser({ status }: { status: Status }) {
       if (!paths.length) return;
       try {
         await api.upload(paths, cwd);
-        toast("info", `${paths.length} item(ns) adicionado(s) à fila de envio.`);
+        toast("info", t("{n} item(ns) adicionado(s) à fila de envio.", { n: paths.length }));
         setTimeout(() => load(cwd), 400);
       } catch (e) {
         toast("error", errorMessage(e));
@@ -99,29 +100,30 @@ export default function FileBrowser({ status }: { status: Status }) {
   };
 
   const pickFiles = async (directory: boolean) => {
-    const r = await openDialog({ multiple: true, directory, title: directory ? "Pastas a enviar" : "Arquivos a enviar" });
+    const r = await openDialog({ multiple: true, directory, title: directory ? t("Pastas a enviar") : t("Arquivos a enviar") });
     if (r) upload(Array.isArray(r) ? r : [r]);
   };
 
   const download = async () => {
-    const dest = await openDialog({ directory: true, title: "Baixar para…" });
+    const dest = await openDialog({ directory: true, title: t("Baixar para…") });
     if (typeof dest !== "string") return;
     try {
       await api.download(
         chosen.map((e) => e.path),
         dest,
       );
-      toast("info", "Download iniciado. Acompanhe em Transferências.");
+      toast("info", t("Download iniciado. Acompanhe em Transferências."));
     } catch (e) {
       toast("error", errorMessage(e));
     }
   };
 
   const remove = async () => {
-    const names = chosen.length === 1 ? `"${chosen[0].name}"` : `${chosen.length} itens`;
-    const dirs = chosen.some((e) => e.isDir) ? " Pastas são apagadas com todo o conteúdo." : "";
-    const back = " Os arquivos podem ser recuperados na Lixeira enquanto a retenção de versões permitir.";
-    if (!(await ask(`Apagar ${names}?${dirs}${back}`, { title: "Apagar", kind: "warning", okLabel: "Apagar", cancelLabel: "Cancelar" })))
+    const names = chosen.length === 1 ? `"${chosen[0].name}"` : t("{n} itens", { n: chosen.length });
+    const dirs = chosen.some((e) => e.isDir) ? " " + t("Pastas são apagadas com todo o conteúdo.") : "";
+    const back = " " + t("Os arquivos podem ser recuperados na Lixeira enquanto a retenção de versões permitir.");
+    const question = t("Apagar {names}?", { names }) + dirs + back;
+    if (!(await ask(question, { title: t("Apagar"), kind: "warning", okLabel: t("Apagar"), cancelLabel: t("Cancelar") })))
       return;
     try {
       await api.remove(chosen.map((e) => e.path));
@@ -140,7 +142,7 @@ export default function FileBrowser({ status }: { status: Status }) {
       <div className="toolbar">
         <div className="crumbs">
           <button className="link" onClick={() => setCwd("/")}>
-            Raiz
+            {t("Raiz")}
           </button>
           {crumbs.map((c, i) => (
             <span key={i}>
@@ -151,40 +153,40 @@ export default function FileBrowser({ status }: { status: Status }) {
             </span>
           ))}
         </div>
-        <input className="filter" placeholder="Filtrar…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input className="filter" placeholder={t("Filtrar…")} value={filter} onChange={(e) => setFilter(e.target.value)} />
       </div>
       <div className="toolbar">
         <button className="primary" onClick={() => pickFiles(false)}>
-          Enviar arquivos
+          {t("Enviar arquivos")}
         </button>
-        <button onClick={() => pickFiles(true)}>Enviar pasta</button>
-        <button onClick={() => setNaming({ kind: "mkdir" })}>Nova pasta</button>
+        <button onClick={() => pickFiles(true)}>{t("Enviar pasta")}</button>
+        <button onClick={() => setNaming({ kind: "mkdir" })}>{t("Nova pasta")}</button>
         <span className="divider" />
         <button disabled={!chosen.length} onClick={download}>
-          Baixar
+          {t("Baixar")}
         </button>
         <button disabled={chosen.length !== 1} onClick={() => setNaming({ kind: "rename", entry: chosen[0] })}>
-          Renomear
+          {t("Renomear")}
         </button>
         <button className="danger" disabled={!chosen.length} onClick={remove}>
-          Apagar
+          {t("Apagar")}
         </button>
         <span className="divider" />
         <button
           disabled={chosen.length !== 1 || chosen[0].isDir}
-          title="Versões anteriores do arquivo selecionado"
+          title={t("Versões anteriores do arquivo selecionado")}
           onClick={() => setDialog({ kind: "versions", entry: chosen[0] })}
         >
-          Versões
+          {t("Versões")}
         </button>
-        <button title="Arquivos apagados que ainda podem ser recuperados" onClick={() => setDialog({ kind: "trash" })}>
-          Lixeira
+        <button title={t("Arquivos apagados que ainda podem ser recuperados")} onClick={() => setDialog({ kind: "trash" })}>
+          {t("Lixeira")}
         </button>
-        <button title="Sincronizar uma pasta do computador com uma pasta do repositório" onClick={() => setDialog({ kind: "sync" })}>
-          Sincronizar pasta…
+        <button title={t("Sincronizar uma pasta do computador com uma pasta do repositório")} onClick={() => setDialog({ kind: "sync" })}>
+          {t("Sincronizar pasta…")}
         </button>
         <span className="grow" />
-        <button className="icon" title="Atualizar" onClick={() => load(cwd)}>
+        <button className="icon" title={t("Atualizar")} onClick={() => load(cwd)}>
           ⟳
         </button>
       </div>
@@ -198,9 +200,9 @@ export default function FileBrowser({ status }: { status: Status }) {
           <table className="files">
             <thead>
               <tr>
-                <th>Nome</th>
-                <th className="num">Tamanho</th>
-                <th>Modificado</th>
+                <th>{t("Nome")}</th>
+                <th className="num">{t("Tamanho")}</th>
+                <th>{t("Modificado")}</th>
                 <th />
               </tr>
             </thead>
@@ -225,24 +227,25 @@ export default function FileBrowser({ status }: { status: Status }) {
                   </td>
                   <td className="num">{e.isDir ? "" : human(e.size)}</td>
                   <td>{fmtTime(e.modified)}</td>
-                  <td>{e.uploading && <span className="badge pending">enviando</span>}</td>
+                  <td>{e.uploading && <span className="badge pending">{t("enviando")}</span>}</td>
                 </tr>
               ))}
               {visible.length === 0 && (
                 <tr className="placeholder">
                   <td colSpan={4}>
-                    {filter ? "Nada corresponde ao filtro." : "Pasta vazia. Arraste arquivos para cá ou use “Enviar arquivos”."}
+                    {filter ? t("Nada corresponde ao filtro.") : t("Pasta vazia. Arraste arquivos para cá ou use “Enviar arquivos”.")}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         )}
-        {dragging && <div className="drop-hint">Solte para enviar para {cwd}</div>}
+        {dragging && <div className="drop-hint">{t("Solte para enviar para {dir}", { dir: cwd })}</div>}
       </div>
       <div className="statusline muted small">
-        {visible.length} item(ns)
-        {chosen.length > 0 && ` · ${chosen.length} selecionado(s), ${human(chosen.reduce((s, e) => s + e.size, 0))}`}
+        {t("{n} item(ns)", { n: visible.length })}
+        {chosen.length > 0 &&
+          " · " + t("{n} selecionado(s), {size}", { n: chosen.length, size: human(chosen.reduce((s, e) => s + e.size, 0)) })}
       </div>
 
       {dialog?.kind === "versions" && (
@@ -275,7 +278,7 @@ export default function FileBrowser({ status }: { status: Status }) {
 
       {naming && (
         <NameDialog
-          title={naming.kind === "mkdir" ? "Nova pasta" : `Renomear ${naming.entry!.name}`}
+          title={naming.kind === "mkdir" ? t("Nova pasta") : t("Renomear {name}", { name: naming.entry!.name })}
           initial={naming.kind === "rename" ? naming.entry!.name : ""}
           onCancel={() => setNaming(null)}
           onSubmit={async (name) => {
@@ -308,7 +311,7 @@ function NameDialog(props: { title: string; initial: string; onCancel: () => voi
       onClose={props.onCancel}
       footer={
         <>
-          <button onClick={props.onCancel}>Cancelar</button>
+          <button onClick={props.onCancel}>{t("Cancelar")}</button>
           <button className="primary" disabled={!valid} onClick={submit}>
             OK
           </button>
@@ -322,10 +325,10 @@ function NameDialog(props: { title: string; initial: string; onCancel: () => voi
         }}
       >
         <label>
-          Nome
+          {t("Nome")}
           <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.target.select()} />
         </label>
-        {!valid && name && <p className="warn small">Nomes não podem conter \ / : * ? " &lt; &gt; |</p>}
+        {!valid && name && <p className="warn small">{t("Nomes não podem conter")} \ / : * ? " &lt; &gt; |</p>}
         {error && <p className="error">{error}</p>}
       </form>
     </Modal>

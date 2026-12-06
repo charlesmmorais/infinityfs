@@ -13,6 +13,8 @@ telegram = ["infinityfs-backends/telegram", "dep:qrcode"]
 # Backends S3 e WebDAV.
 http = ["infinityfs-backends/http"]
 mount = ["infinityfs-vfs/winfsp", "infinityfs-vfs/fuse"]
+# Montagem no macOS (exige o macFUSE para compilar e para rodar).
+macfuse = ["mount", "infinityfs-vfs/macfuse"]
 
 [dependencies]
 infinityfs-core.workspace = true

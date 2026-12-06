@@ -5,21 +5,22 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, human, SyncActionInfo, SyncMode, SyncResult } from "./api";
 import { Modal, Progress, Spinner } from "./ui";
+import { t } from "./i18n";
 
 const LAST_KEY = "infinityfs.lastSync";
 
 function describe(a: SyncActionInfo): string {
   switch (a.kind) {
     case "upload":
-      return `↑ enviar ${a.rel} (${human(a.size)})`;
+      return "↑ " + t("enviar {path} ({size})", { path: a.rel, size: human(a.size) });
     case "download":
-      return `↓ baixar ${a.rel} (${human(a.size)})`;
+      return "↓ " + t("baixar {path} ({size})", { path: a.rel, size: human(a.size) });
     case "deleteRemote":
-      return `✕ apagar no repositório ${a.rel}`;
+      return "✕ " + t("apagar no repositório {path}", { path: a.rel });
     case "deleteLocal":
-      return `✕ apagar no computador ${a.rel}`;
+      return "✕ " + t("apagar no computador {path}", { path: a.rel });
     case "conflict":
-      return `⚠ conflito em ${a.rel}: cópia local guardada como ${a.keptAs}`;
+      return "⚠ " + t("conflito em {path}: cópia local guardada como {kept}", { path: a.rel, kept: a.keptAs ?? "" });
   }
 }
 
@@ -72,7 +73,7 @@ export default function SyncDialog(props: { cwd: string; onClose: (changed: bool
   };
 
   const choose = async () => {
-    const d = await openDialog({ directory: true, title: "Pasta do computador" });
+    const d = await openDialog({ directory: true, title: t("Pasta do computador") });
     if (typeof d === "string") {
       setLocal(d);
       // Sugere uma pasta do repositório com o mesmo nome.
@@ -88,61 +89,64 @@ export default function SyncDialog(props: { cwd: string; onClose: (changed: bool
 
   return (
     <Modal
-      title="Sincronizar pasta"
+      title={t("Sincronizar pasta")}
       wide
       onClose={running ? undefined : () => props.onClose(!!result)}
       footer={
         <>
-          <span className="muted small grow">{!local ? "Escolha a pasta do computador." : ""}</span>
+          <span className="muted small grow">{!local ? t("Escolha a pasta do computador.") : ""}</span>
           <button onClick={() => props.onClose(!!result)} disabled={!!running}>
-            {result ? "Fechar" : "Cancelar"}
+            {result ? t("Fechar") : t("Cancelar")}
           </button>
           <button disabled={!!running || !local} onClick={() => go(true)}>
-            {running === "preview" ? <Spinner /> : "Simular"}
+            {running === "preview" ? <Spinner /> : t("Simular")}
           </button>
           <button className="primary" disabled={!!running || !local} onClick={() => go(false)}>
-            {running === "run" ? <Spinner /> : "Sincronizar"}
+            {running === "run" ? <Spinner /> : t("Sincronizar")}
           </button>
         </>
       }
     >
       <label>
-        Pasta do computador
+        {t("Pasta do computador")}
         <div className="row">
           <input className="grow" value={local} disabled={!!running} onChange={(e) => setLocal(e.target.value)} />
           <button disabled={!!running} onClick={choose}>
-            Escolher…
+            {t("Escolher…")}
           </button>
         </div>
       </label>
       <label>
-        Pasta do repositório
+        {t("Pasta do repositório")}
         <input value={vdir} disabled={!!running} onChange={(e) => setVdir(e.target.value)} />
       </label>
       <div className="segmented">
         <button className={mode === "twoWay" ? "on" : ""} disabled={!!running} onClick={() => setMode("twoWay")}>
-          ⇄ Nos dois sentidos
+          ⇄ {t("Nos dois sentidos")}
         </button>
         <button className={mode === "push" ? "on" : ""} disabled={!!running} onClick={() => setMode("push")}>
-          → Só enviar
+          → {t("Só enviar")}
         </button>
         <button className={mode === "pull" ? "on" : ""} disabled={!!running} onClick={() => setMode("pull")}>
-          ← Só baixar
+          ← {t("Só baixar")}
         </button>
       </div>
       <p className="muted small">
         {mode === "twoWay" &&
-          "Mudanças dos dois lados vão para o outro, inclusive exclusões. Se o mesmo arquivo mudou dos dois lados, as duas versões são mantidas (a do computador ganha “(conflito …)” no nome)."}
-        {mode === "push" && "O computador manda: o que mudou nele é enviado ao repositório."}
-        {mode === "pull" && "O repositório manda: o que mudou nele é baixado para o computador."}
-        {" "}Arquivos substituídos ou apagados no repositório continuam recuperáveis em Versões e na Lixeira.
+          t(
+            "Mudanças dos dois lados vão para o outro, inclusive exclusões. Se o mesmo arquivo mudou dos dois lados, as duas versões são mantidas (a do computador ganha “(conflito …)” no nome).",
+          )}
+        {mode === "push" && t("O computador manda: o que mudou nele é enviado ao repositório.")}
+        {mode === "pull" && t("O repositório manda: o que mudou nele é baixado para o computador.")}
+        {" "}
+        {t("Arquivos substituídos ou apagados no repositório continuam recuperáveis em Versões e na Lixeira.")}
       </p>
       {mode !== "twoWay" && (
         <label className="check">
           <input type="checkbox" checked={del} disabled={!!running} onChange={(e) => setDel(e.target.checked)} />
           {mode === "push"
-            ? "Apagar no repositório o que não existe mais no computador (espelho)"
-            : "Apagar no computador o que não existe no repositório (espelho)"}
+            ? t("Apagar no repositório o que não existe mais no computador (espelho)")
+            : t("Apagar no computador o que não existe no repositório (espelho)")}
         </label>
       )}
 
@@ -154,15 +158,17 @@ export default function SyncDialog(props: { cwd: string; onClose: (changed: bool
               {describe(a)}
             </div>
           ))}
-          {summary && shown.length === 0 && <div className="muted">Nada a fazer: tudo igual dos dois lados.</div>}
+          {summary && shown.length === 0 && <div className="muted">{t("Nada a fazer: tudo igual dos dois lados.")}</div>}
         </div>
       )}
       {summary && !running && (
         <p className={result ? "success" : "muted"}>
-          {result ? "Concluído: " : "Simulação: "}
-          {summary.actions.length} ação(ões), {summary.unchanged} arquivo(s) sem mudança
-          {result && ` · ${human(result.uploadedBytes)} enviados, ${human(result.downloadedBytes)} baixados`}.
-          {preview && !result && summary.actions.length > 0 && " Clique em Sincronizar para aplicar."}
+          {result ? t("Concluído:") : t("Simulação:")}{" "}
+          {t("{n} ação(ões), {same} arquivo(s) sem mudança", { n: summary.actions.length, same: summary.unchanged })}
+          {result &&
+            " · " +
+              t("{up} enviados, {down} baixados", { up: human(result.uploadedBytes), down: human(result.downloadedBytes) })}
+          .{preview && !result && summary.actions.length > 0 && " " + t("Clique em Sincronizar para aplicar.")}
         </p>
       )}
       {summary && summary.failures.length > 0 && (

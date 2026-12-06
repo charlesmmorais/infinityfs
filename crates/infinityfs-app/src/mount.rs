@@ -1,5 +1,6 @@
 //! Montagem no sistema operacional: unidade do Windows (WinFsp) ou pasta no
-//! Linux (FUSE), com a mesma interface para a CLI e a interface gráfica.
+//! Linux (FUSE) e no macOS (macFUSE, feature `macfuse`), com a mesma interface
+//! para a CLI e a interface gráfica.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,15 +8,18 @@ use std::sync::Arc;
 use anyhow::Result;
 use infinityfs_vfs::Vfs;
 
+/// Se este binário sabe montar (no macOS, só com a feature `macfuse`).
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "linux", all(target_os = "macos", feature = "macfuse")));
+
 /// Onde e como montar.
 #[derive(Debug, Clone)]
 pub struct MountTarget {
-    /// Windows: letra ("T:") ou pasta inexistente. Linux: pasta vazia existente
-    /// (`~/` é expandido).
+    /// Windows: letra ("T:") ou pasta inexistente. Linux/macOS: pasta vazia
+    /// existente (`~/` é expandido).
     pub mount_point: String,
     /// Nome exibido no Explorer (só Windows).
     pub label: String,
-    /// Acesso para outros usuários (só Linux; exige `user_allow_other`).
+    /// Acesso para outros usuários (Linux: exige `user_allow_other`; macOS).
     pub allow_other: bool,
 }
 
@@ -29,8 +33,10 @@ impl MountTarget {
 pub struct Mounted {
     #[cfg(windows)]
     inner: infinityfs_vfs::winfsp_fs::Mounted,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", feature = "macfuse")))]
     inner: infinityfs_vfs::fuse_fs::Mounted,
+    #[cfg(not(any(windows, target_os = "linux", all(target_os = "macos", feature = "macfuse"))))]
+    inner: std::convert::Infallible,
     mount_point: String,
 }
 
@@ -41,7 +47,10 @@ impl Mounted {
 
     /// Desmonta. Envios pendentes continuam na [`Vfs`].
     pub fn unmount(self) {
+        #[cfg(any(windows, target_os = "linux", all(target_os = "macos", feature = "macfuse")))]
         self.inner.unmount();
+        #[cfg(not(any(windows, target_os = "linux", all(target_os = "macos", feature = "macfuse"))))]
+        match self.inner {}
     }
 }
 
@@ -55,7 +64,7 @@ pub fn mount(vfs: Arc<Vfs>, target: &MountTarget) -> Result<Mounted> {
     Ok(Mounted { inner, mount_point: target.mount_point.clone() })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(target_os = "macos", feature = "macfuse")))]
 pub fn mount(vfs: Arc<Vfs>, target: &MountTarget) -> Result<Mounted> {
     use infinityfs_vfs::fuse_fs::{self, MountOptions};
     let mount_point = expand_home(&target.mount_point);
@@ -64,8 +73,11 @@ pub fn mount(vfs: Arc<Vfs>, target: &MountTarget) -> Result<Mounted> {
     Ok(Mounted { inner, mount_point: target.mount_point.clone() })
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", all(target_os = "macos", feature = "macfuse"))))]
 pub fn mount(_vfs: Arc<Vfs>, _target: &MountTarget) -> Result<Mounted> {
+    if cfg!(target_os = "macos") {
+        anyhow::bail!("esta versão foi compilada sem montagem; no macOS, compile com `--features macfuse` (exige o macFUSE)")
+    }
     anyhow::bail!("montagem não suportada neste sistema")
 }
 
@@ -78,7 +90,7 @@ pub fn free_drive_letters() -> Vec<String> {
 }
 
 /// Ponto de montagem sugerido: T: (ou a primeira letra livre) no Windows,
-/// `~/InfinityFS` no Linux.
+/// `~/InfinityFS` no Linux e no macOS.
 pub fn default_mount_point() -> String {
     if cfg!(windows) {
         let free = free_drive_letters();

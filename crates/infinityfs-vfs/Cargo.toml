@@ -11,6 +11,10 @@ rust-version.workspace = true
 default = ["winfsp", "fuse"]
 winfsp = ["dep:winfsp", "dep:windows"]
 fuse = ["dep:fuser", "dep:libc"]
+# Montagem no macOS via macFUSE (ou FUSE-T com `fuse.pc`). Fora do padrão: o
+# `fuser` precisa da libfuse já na compilação e o binário só abre com ela
+# instalada. Habilite com `--features infinityfs-cli/macfuse`.
+macfuse = ["dep:infinityfs-macfuse", "infinityfs-macfuse/enable", "dep:libc"]
 
 [dependencies]
 infinityfs-core.workspace = true
@@ -31,6 +35,11 @@ windows = { version = "0.61", optional = true, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # Sem a feature "libfuse": monta via `fusermount3`, sem precisar da libfuse-dev.
 fuser = { version = "0.19", optional = true, default-features = false }
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# O `fuser` com a libfuse do macFUSE (veja crates/infinityfs-macfuse).
+infinityfs-macfuse = { path = "../infinityfs-macfuse", optional = true }
 libc = { version = "0.2", optional = true }
 
 [dev-dependencies]

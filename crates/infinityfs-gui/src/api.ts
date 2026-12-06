@@ -1,6 +1,7 @@
 // Ponte com o backend em Rust (comandos do Tauri) e utilidades de formatação.
 
 import { invoke } from "@tauri-apps/api/core";
+import { locale, t } from "./i18n";
 
 export interface RepoInfo {
   path: string;
@@ -230,6 +231,7 @@ export const api = {
   startupSettings: () => invoke<StartupSettings>("startup_settings"),
   setStartup: (req: StartupReq) => invoke<void>("set_startup", { req }),
   takeNotice: () => invoke<string | null>("take_notice"),
+  setTrayLabels: (open: string, quit: string) => invoke<void>("set_tray_labels", { open, quit }),
   mount: (mountPoint: string) => invoke<string>("mount", { mountPoint }),
   unmount: () => invoke<void>("unmount"),
   backupNow: () => invoke<void>("backup_now"),
@@ -267,12 +269,12 @@ export function rate(bytesPerSec: number): string {
 }
 
 export function fmtTime(secs: number | null | undefined): string {
-  if (!secs) return "nunca";
-  return new Date(secs * 1000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  if (!secs) return t("nunca");
+  return new Date(secs * 1000).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" });
 }
 
 export function fmtClock(secs: number): string {
-  return new Date(secs * 1000).toLocaleTimeString("pt-BR");
+  return new Date(secs * 1000).toLocaleTimeString(locale);
 }
 
 export function joinPath(dir: string, name: string): string {
@@ -285,11 +287,11 @@ export function parentPath(path: string): string {
 }
 
 export function backendLabel(b: string | null | undefined): string {
-  if (b === "local") return "Pasta local";
+  if (b === "local") return t("Pasta local");
   if (b === "telegram") return "Telegram";
   if (b === "s3") return "S3";
   if (b === "webdav") return "WebDAV";
-  return b ?? "desconhecido";
+  return b ?? t("desconhecido");
 }
 
 export function fileName(path: string): string {

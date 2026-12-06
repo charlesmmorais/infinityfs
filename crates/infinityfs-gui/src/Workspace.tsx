@@ -8,6 +8,7 @@ import Monitor from "./Monitor";
 import Maintenance from "./Maintenance";
 import { Modal, Progress, Spinner, useToast } from "./ui";
 import logo from "./logo.svg";
+import { t, tx } from "./i18n";
 
 type Tab = "files" | "transfers" | "maintenance";
 
@@ -40,13 +41,14 @@ export default function Workspace(props: { status: Status; log: LogEntry[]; hist
           <div>
             <div className="repo-name">{repo.name}</div>
             <div className="muted small" title={repo.location}>
-              {backendLabel(repo.backend)} · {repo.files} arquivo(s) · {human(repo.logicalBytes)}
-              {repo.encrypted ? " · cifrado" : " · sem criptografia"}
+              {backendLabel(repo.backend)} · {t("{n} arquivo(s)", { n: repo.files })} · {human(repo.logicalBytes)}
+              {" · "}
+              {repo.encrypted ? t("cifrado") : t("sem criptografia")}
             </div>
           </div>
         </div>
         <div className="row">
-          <div className="speed" title="Velocidade atual (envio / recebimento)">
+          <div className="speed" title={t("Velocidade atual (envio / recebimento)")}>
             <span className="up">↑ {rate(last.up)}</span>
             <span className="down">↓ {rate(last.down)}</span>
           </div>
@@ -55,25 +57,25 @@ export default function Workspace(props: { status: Status; log: LogEntry[]; hist
             onClick={() =>
               api
                 .backupNow()
-                .then(() => toast("success", "Backup do índice enviado."))
+                .then(() => toast("success", t("Backup do índice enviado.")))
                 .catch((e) => toast("error", errorMessage(e)))
             }
           >
-            Backup
+            {t("Backup")}
           </button>
-          <button onClick={() => close(false)}>Fechar</button>
+          <button onClick={() => close(false)}>{t("Fechar")}</button>
         </div>
       </header>
 
       <nav className="tabs">
         <button className={tab === "files" ? "on" : ""} onClick={() => setTab("files")}>
-          Arquivos
+          {t("Arquivos")}
         </button>
         <button className={tab === "transfers" ? "on" : ""} onClick={() => setTab("transfers")}>
-          Transferências {active > 0 && <span className="count">{active}</span>}
+          {t("Transferências")} {active > 0 && <span className="count">{active}</span>}
         </button>
         <button className={tab === "maintenance" ? "on" : ""} onClick={() => setTab("maintenance")}>
-          Manutenção
+          {t("Manutenção")}
         </button>
       </nav>
 
@@ -84,20 +86,18 @@ export default function Workspace(props: { status: Status; log: LogEntry[]; hist
       </main>
 
       {closing && (
-        <Modal title="Fechando o repositório">
-          <p>Desmontando, terminando os envios e salvando o backup do índice…</p>
+        <Modal title={t("Fechando o repositório")}>
+          <p>{t("Desmontando, terminando os envios e salvando o backup do índice…")}</p>
           {status.queue.length > 0 && (
-            <p>
-              <strong>{status.queue.length}</strong> arquivo(s) ainda sendo enviado(s).
-            </p>
+            <p>{tx("{n} arquivo(s) ainda sendo enviado(s).", { n: <strong>{status.queue.length}</strong> })}</p>
           )}
           <Progress value={0} total={0} indeterminate />
           <div className="row end">
             <button className="danger" onClick={() => close(true)}>
-              Fechar sem esperar
+              {t("Fechar sem esperar")}
             </button>
           </div>
-          <p className="muted small">Envios interrompidos são retomados na próxima vez que o repositório for aberto.</p>
+          <p className="muted small">{t("Envios interrompidos são retomados na próxima vez que o repositório for aberto.")}</p>
         </Modal>
       )}
     </div>
@@ -133,9 +133,9 @@ function MountControl({ mountPoint, refresh }: { mountPoint: string | null; refr
   if (mountPoint) {
     return (
       <div className="mount on">
-        <span title="Unidade montada">● {mountPoint}</span>
-        <button disabled={busy} onClick={() => run(api.unmount, `${mountPoint} desmontado.`)}>
-          {busy ? <Spinner /> : "Desmontar"}
+        <span title={t("Unidade montada")}>● {mountPoint}</span>
+        <button disabled={busy} onClick={() => run(api.unmount, t("{point} desmontado.", { point: mountPoint }))}>
+          {busy ? <Spinner /> : t("Desmontar")}
         </button>
       </div>
     );
@@ -144,16 +144,16 @@ function MountControl({ mountPoint, refresh }: { mountPoint: string | null; refr
   return (
     <div className="mount">
       {points.free.length > 0 ? (
-        <select value={choice} onChange={(e) => setChoice(e.target.value)} title="Letra da unidade">
+        <select value={choice} onChange={(e) => setChoice(e.target.value)} title={t("Letra da unidade")}>
           {points.free.map((l) => (
             <option key={l}>{l}</option>
           ))}
         </select>
       ) : (
-        <input value={choice} onChange={(e) => setChoice(e.target.value)} title="Pasta onde montar" />
+        <input value={choice} onChange={(e) => setChoice(e.target.value)} title={t("Pasta onde montar")} />
       )}
-      <button className="primary" disabled={busy || !choice} onClick={() => run(() => api.mount(choice), `Montado em ${choice}.`)}>
-        {busy ? <Spinner /> : "Montar"}
+      <button className="primary" disabled={busy || !choice} onClick={() => run(() => api.mount(choice), t("Montado em {point}.", { point: choice }))}>
+        {busy ? <Spinner /> : t("Montar")}
       </button>
     </div>
   );

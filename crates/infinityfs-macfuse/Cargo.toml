@@ -1,0 +1,19 @@
+[package]
+name = "infinityfs-macfuse"
+description = "Ponte para o `fuser` com a libfuse do macFUSE (macOS)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+# O `infinityfs-vfs` já usa o `fuser` no Linux (sem libfuse); o Cargo não deixa
+# o mesmo crate depender dele duas vezes com nomes diferentes, então no macOS o
+# `fuser` entra por este crate. Sem a feature `enable` ele fica vazio, e
+# `cargo build --workspace` não exige o macFUSE.
+[features]
+enable = ["dep:fuser"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fuser = { version = "0.19", optional = true, default-features = false }

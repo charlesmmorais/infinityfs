@@ -3,14 +3,18 @@
 //! * [`vfs`]: lógica portátil (pastas, leitura aleatória com cache, escrita
 //!   via arquivo de preparo e envio em segundo plano).
 //! * `winfsp_fs`: adaptador para montar como unidade no Windows (WinFsp).
-//! * `fuse_fs`: adaptador para montar como pasta no Linux (FUSE).
+//! * `fuse_fs`: adaptador para montar como pasta no Linux (FUSE) ou no macOS
+//!   (macFUSE, feature `macfuse`).
 
 pub mod vfs;
+
+#[cfg(all(target_os = "macos", feature = "macfuse"))]
+extern crate infinityfs_macfuse as fuser;
 
 #[cfg(all(windows, feature = "winfsp"))]
 pub mod winfsp_fs;
 
-#[cfg(all(target_os = "linux", feature = "fuse"))]
+#[cfg(any(all(target_os = "linux", feature = "fuse"), all(target_os = "macos", feature = "macfuse")))]
 pub mod fuse_fs;
 
 pub use vfs::{staging_dir, Attr, Handle, Vfs, VolumeStats};

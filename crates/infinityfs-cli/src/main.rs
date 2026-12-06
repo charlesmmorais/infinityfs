@@ -223,18 +223,18 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// Monta o repositório: unidade do Windows (WinFsp) ou pasta no Linux (FUSE).
-    #[cfg(all(any(windows, target_os = "linux"), feature = "mount"))]
+    /// Monta o repositório: unidade do Windows (WinFsp) ou pasta no Linux (FUSE) ou no macOS (macFUSE).
+    #[cfg(all(any(windows, target_os = "linux", all(target_os = "macos", feature = "macfuse")), feature = "mount"))]
     Mount {
         /// Windows: letra da unidade (padrão T:) ou pasta inexistente.
-        /// Linux: pasta vazia existente (obrigatória).
+        /// Linux/macOS: pasta vazia existente (obrigatória).
         mount_point: Option<String>,
         /// Nome exibido no Explorer.
         #[cfg(windows)]
         #[arg(long, default_value = "InfinityFS")]
         label: String,
-        /// Permite acesso a outros usuários (exige `user_allow_other` em /etc/fuse.conf).
-        #[cfg(target_os = "linux")]
+        /// Permite acesso a outros usuários (no Linux, exige `user_allow_other` em /etc/fuse.conf).
+        #[cfg(unix)]
         #[arg(long)]
         allow_other: bool,
         #[command(flatten)]
@@ -298,7 +298,7 @@ enum Cmd {
 }
 
 #[derive(clap::Args)]
-#[cfg_attr(not(all(any(windows, target_os = "linux"), feature = "mount")), allow(dead_code))]
+#[cfg_attr(not(all(any(windows, target_os = "linux", all(target_os = "macos", feature = "macfuse")), feature = "mount")), allow(dead_code))]
 struct CacheArgs {
     /// Cache de blocos decifrados em memória, em MiB.
     #[arg(long, default_value_t = 256)]
@@ -594,7 +594,7 @@ async fn run(cli: Cli) -> Result<()> {
             mount(&repo, target, cache, backup).await?;
         }
 
-        #[cfg(all(target_os = "linux", feature = "mount"))]
+        #[cfg(all(any(target_os = "linux", all(target_os = "macos", feature = "macfuse")), feature = "mount"))]
         Cmd::Mount { mount_point, allow_other, cache } => {
             let Some(mount_point) = mount_point else {
                 bail!("informe a pasta onde montar, ex.: infinityfs mount ~/InfinityFS");
@@ -850,7 +850,7 @@ Para usar um deles: {} migrate --backend telegram --target=<id>", cmd(&repo));
 
 // ---- unidade virtual ---------------------------------------------------------
 
-#[cfg(all(any(windows, target_os = "linux"), feature = "mount"))]
+#[cfg(all(any(windows, target_os = "linux", all(target_os = "macos", feature = "macfuse")), feature = "mount"))]
 async fn mount(repo: &Path, target: infinityfs_app::mount::MountTarget, cache: CacheArgs, backup: bool) -> Result<()> {
     use std::sync::Arc;
     use std::time::Duration;
@@ -926,7 +926,7 @@ async fn mount(repo: &Path, target: infinityfs_app::mount::MountTarget, cache: C
 }
 
 /// Espera Ctrl+C ou, no Linux/Unix, SIGTERM (systemd, `kill`).
-#[cfg_attr(not(all(any(windows, target_os = "linux"), feature = "mount")), allow(dead_code))]
+#[cfg_attr(not(all(any(windows, target_os = "linux", all(target_os = "macos", feature = "macfuse")), feature = "mount")), allow(dead_code))]
 async fn shutdown_signal() -> Result<()> {
     #[cfg(unix)]
     {

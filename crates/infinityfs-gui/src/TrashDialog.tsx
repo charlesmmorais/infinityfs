@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, fileName, fmtTime, human, parentPath, Version } from "./api";
 import { Modal, Spinner, useToast } from "./ui";
+import { t } from "./i18n";
 
 export default function TrashDialog(props: { cwd: string; onClose: (changed: boolean) => void }) {
   const [all, setAll] = useState(props.cwd === "/");
@@ -47,7 +48,7 @@ export default function TrashDialog(props: { cwd: string; onClose: (changed: boo
       }
     }
     if (ok) {
-      toast("success", `${ok} arquivo(s) recuperado(s).`);
+      toast("success", t("{n} arquivo(s) recuperado(s).", { n: ok }));
       setChanged(true);
     }
     setBusy(false);
@@ -56,8 +57,11 @@ export default function TrashDialog(props: { cwd: string; onClose: (changed: boo
 
   const purge = async () => {
     const yes = await ask(
-      `Apagar de vez ${chosen.length} arquivo(s) e todo o histórico deles? Não dá para desfazer. O espaço no backend é liberado em Manutenção → Liberar espaço.`,
-      { title: "Apagar de vez", kind: "warning", okLabel: "Apagar de vez", cancelLabel: "Cancelar" },
+      t(
+        "Apagar de vez {n} arquivo(s) e todo o histórico deles? Não dá para desfazer. O espaço no backend é liberado em Manutenção → Liberar espaço.",
+        { n: chosen.length },
+      ),
+      { title: t("Apagar de vez"), kind: "warning", okLabel: t("Apagar de vez"), cancelLabel: t("Cancelar") },
     );
     if (!yes) return;
     setBusy(true);
@@ -72,27 +76,27 @@ export default function TrashDialog(props: { cwd: string; onClose: (changed: boo
 
   return (
     <Modal
-      title="Lixeira"
+      title={t("Lixeira")}
       wide
       onClose={busy ? undefined : () => props.onClose(changed)}
       footer={
         <>
-          <span className="muted small grow">{chosen.length > 0 && `${chosen.length} selecionado(s)`}</span>
+          <span className="muted small grow">{chosen.length > 0 && t("{n} selecionado(s)", { n: chosen.length })}</span>
           <button className="danger" disabled={busy || !chosen.length} onClick={purge}>
-            Apagar de vez
+            {t("Apagar de vez")}
           </button>
           <button className="primary" disabled={busy || !chosen.length} onClick={restore}>
-            {busy ? <Spinner /> : "Recuperar"}
+            {busy ? <Spinner /> : t("Recuperar")}
           </button>
         </>
       }
     >
       <div className="row between">
-        <p className="muted small">Arquivos apagados ficam aqui enquanto a retenção de versões permitir.</p>
+        <p className="muted small">{t("Arquivos apagados ficam aqui enquanto a retenção de versões permitir.")}</p>
         {props.cwd !== "/" && (
           <label className="check small">
             <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-            Todo o repositório
+            {t("Todo o repositório")}
           </label>
         )}
       </div>
@@ -106,10 +110,10 @@ export default function TrashDialog(props: { cwd: string; onClose: (changed: boo
             <thead>
               <tr>
                 <th />
-                <th>Nome</th>
-                <th>Pasta</th>
-                <th className="num">Tamanho</th>
-                <th>Apagado em</th>
+                <th>{t("Nome")}</th>
+                <th>{t("Pasta")}</th>
+                <th className="num">{t("Tamanho")}</th>
+                <th>{t("Apagado em")}</th>
               </tr>
             </thead>
             <tbody>
@@ -126,7 +130,7 @@ export default function TrashDialog(props: { cwd: string; onClose: (changed: boo
               ))}
               {items.length === 0 && (
                 <tr className="placeholder">
-                  <td colSpan={5}>Nada na lixeira{all ? "" : " nesta pasta"}.</td>
+                  <td colSpan={5}>{all ? t("Nada na lixeira.") : t("Nada na lixeira nesta pasta.")}</td>
                 </tr>
               )}
             </tbody>

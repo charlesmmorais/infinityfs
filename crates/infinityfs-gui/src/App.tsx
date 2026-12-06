@@ -4,6 +4,7 @@ import { api, errorMessage, LogEntry, Status } from "./api";
 import RepoPicker from "./RepoPicker";
 import Workspace from "./Workspace";
 import { Modal, Progress, Spinner, useToast } from "./ui";
+import { t, tx } from "./i18n";
 
 /** Um ponto do histórico de velocidade (bytes/s). */
 export interface RatePoint {
@@ -72,6 +73,11 @@ export default function App() {
   const [exiting, setExiting] = useState(false);
   const toast = useToast();
 
+  // Menu da bandeja no idioma da interface.
+  useEffect(() => {
+    api.setTrayLabels(t("Abrir o InfinityFS"), t("Sair")).catch(() => {});
+  }, []);
+
   // Fechar a janela com um repositório aberto: desmonta, espera os envios e sai.
   useEffect(() => {
     const un = listen("close-requested", async () => {
@@ -113,12 +119,10 @@ export default function App() {
         <RepoPicker onOpened={refresh} />
       )}
       {exiting && (
-        <Modal title="Saindo do InfinityFS">
-          <p>Desmontando a unidade, terminando os envios e salvando o backup do índice…</p>
+        <Modal title={t("Saindo do InfinityFS")}>
+          <p>{t("Desmontando a unidade, terminando os envios e salvando o backup do índice…")}</p>
           {status.queue.length > 0 && (
-            <p>
-              <strong>{status.queue.length}</strong> arquivo(s) ainda sendo enviado(s).
-            </p>
+            <p>{tx("{n} arquivo(s) ainda sendo enviado(s).", { n: <strong>{status.queue.length}</strong> })}</p>
           )}
           <Progress value={0} total={0} indeterminate />
           <div className="row end">
@@ -129,10 +133,10 @@ export default function App() {
                 await api.exitApp();
               }}
             >
-              Sair sem esperar
+              {t("Sair sem esperar")}
             </button>
           </div>
-          <p className="muted small">Envios interrompidos são retomados na próxima vez que o repositório for aberto.</p>
+          <p className="muted small">{t("Envios interrompidos são retomados na próxima vez que o repositório for aberto.")}</p>
         </Modal>
       )}
     </>

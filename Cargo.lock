@@ -2354,12 +2354,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinityfs-macfuse"
+version = "1.1.0"
+dependencies = [
+ "fuser",
+]
+
+[[package]]
 name = "infinityfs-vfs"
 version = "1.1.0"
 dependencies = [
  "fuser",
  "infinityfs-backends",
  "infinityfs-core",
+ "infinityfs-macfuse",
  "libc",
  "tempfile",
  "tokio",

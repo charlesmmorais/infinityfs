@@ -17,6 +17,8 @@ default = ["telegram", "http", "mount"]
 telegram = ["infinityfs-app/telegram", "infinityfs-backends/telegram"]
 http = ["infinityfs-app/http", "infinityfs-backends/http"]
 mount = ["infinityfs-app/mount"]
+# Montagem no macOS (exige o macFUSE para compilar e para rodar).
+macfuse = ["mount", "infinityfs-app/macfuse"]
 
 [dependencies]
 infinityfs-app.workspace = true
