@@ -111,7 +111,7 @@ export default function FileBrowser({ status }: { status: Status }) {
         chosen.map((e) => e.path),
         dest,
       );
-      toast("info", "Download iniciado — acompanhe em Transferências.");
+      toast("info", "Download iniciado. Acompanhe em Transferências.");
     } catch (e) {
       toast("error", errorMessage(e));
     }
@@ -231,7 +231,7 @@ export default function FileBrowser({ status }: { status: Status }) {
               {visible.length === 0 && (
                 <tr className="placeholder">
                   <td colSpan={4}>
-                    {filter ? "Nada corresponde ao filtro." : "Pasta vazia — arraste arquivos para cá ou use “Enviar arquivos”."}
+                    {filter ? "Nada corresponde ao filtro." : "Pasta vazia. Arraste arquivos para cá ou use “Enviar arquivos”."}
                   </td>
                 </tr>
               )}

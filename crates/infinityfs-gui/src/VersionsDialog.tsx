@@ -64,7 +64,7 @@ export default function VersionsDialog(props: { entry: Entry; onClose: (changed:
 
   return (
     <Modal
-      title={`Versões — ${entry.name}`}
+      title={`Versões: ${entry.name}`}
       wide
       onClose={() => props.onClose(changed)}
       footer={<button onClick={() => props.onClose(changed)}>Fechar</button>}

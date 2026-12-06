@@ -126,7 +126,7 @@ export default function MigrateDialog(props: {
 
   return (
     <Modal
-      title={`Mudar destino — ${repo.name}`}
+      title={`Mudar destino: ${repo.name}`}
       wide
       onClose={running ? undefined : () => props.onClose(false)}
       footer={
@@ -142,7 +142,7 @@ export default function MigrateDialog(props: {
       }
     >
       <p className="muted small">
-        Atual: {backendLabel(repo.backend)} — {current === "me" ? "Mensagens Salvas" : current}
+        Atual: {backendLabel(repo.backend)}, {current === "me" ? "Mensagens Salvas" : current}
       </p>
       <div className="segmented">
         <button className={kind === "telegram" ? "on" : ""} disabled={running} onClick={() => setKind("telegram")}>

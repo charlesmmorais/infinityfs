@@ -86,7 +86,7 @@ impl SyncAction {
 pub struct SyncReport {
     /// O que foi feito (ou seria, em `dry_run`), na ordem.
     pub actions: Vec<SyncAction>,
-    /// (caminho relativo, erro) — os demais arquivos seguem normalmente.
+    /// (caminho relativo, erro); os demais arquivos seguem normalmente.
     pub failures: Vec<(String, String)>,
     /// Arquivos que já estavam iguais dos dois lados.
     pub unchanged: u64,

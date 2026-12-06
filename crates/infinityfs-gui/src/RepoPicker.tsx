@@ -126,7 +126,7 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
                   <dd>{human(r.storedBytes)}</dd>
                   <dt>{r.backend === "local" ? "Blocos" : "Destino"}</dt>
                   <dd className="ellipsis" title={r.location ?? ""}>
-                    {r.location ?? "—"}
+                    {r.location ?? "não informado"}
                   </dd>
                   <dt>Criptografia</dt>
                   <dd>{r.encrypted ? "AES-256-GCM" : "desativada"}</dd>

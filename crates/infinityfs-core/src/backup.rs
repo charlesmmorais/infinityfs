@@ -6,10 +6,10 @@
 //!
 //! ## Objetos no backend
 //!
-//! * `ifsindex<id>p<n>` — partes de um snapshot do SQLite, cifradas como blocos
+//! * `ifsindex<id>p<n>`: partes de um snapshot do SQLite, cifradas como blocos
 //!   comuns (AAD = nome da parte). Não entram na tabela `chunks`, então o `gc`
 //!   nunca as apaga.
-//! * `ifsmanifest` — o único objeto procurado por nome. Formato:
+//! * `ifsmanifest`: o único objeto procurado por nome. Formato:
 //!
 //! ```text
 //! IFSM1

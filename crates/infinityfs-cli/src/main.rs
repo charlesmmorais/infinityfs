@@ -1,4 +1,4 @@
-//! `infinityfs` — linha de comando do InfinityFS.
+//! `infinityfs`: linha de comando do InfinityFS.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -330,7 +330,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             let cfg = backend_config(backend, at)?;
             let passphrase = if no_encryption {
-                eprintln!("aviso: repositório SEM criptografia — o provedor poderá ler seus arquivos.");
+                eprintln!("aviso: repositório SEM criptografia: o provedor poderá ler seus arquivos.");
                 None
             } else {
                 Some(new_passphrase()?)
@@ -390,7 +390,7 @@ async fn run(cli: Cli) -> Result<()> {
                 }
             };
             println!("Login feito como {who}. A sessão foi salva em {}", repo.join(SESSION_FILE).display());
-            println!("Atenção: esse arquivo dá acesso total à sua conta do Telegram — proteja-o.");
+            println!("Atenção: esse arquivo dá acesso total à sua conta do Telegram. Proteja-o.");
         }
 
         Cmd::Put { sources, dest } => {
@@ -533,7 +533,7 @@ async fn run(cli: Cli) -> Result<()> {
                     let n = meta.get_meta_str("backup.manifest")?.unwrap_or_default().lines().filter(|l| l.starts_with("snapshot\t")).count();
                     println!("Backup índice:  {} UTC ({n} snapshot(s) guardado(s) no backend)", fmt_time(ts.parse().unwrap_or(0)));
                 }
-                None => println!("Backup índice:  nenhum — rode `infinityfs backup`"),
+                None => println!("Backup índice:  nenhum (rode `infinityfs backup`)"),
             }
         }
 
@@ -608,7 +608,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::TelegramChats { api_id } => {
             let tg = infinityfs_app::telegram_for(&repo, api_id).await?;
             if !tg.is_authorized().await? {
-                bail!("sessão do Telegram não autorizada — rode `{} login`", cmd(&repo));
+                bail!("sessão do Telegram não autorizada: rode `{} login`", cmd(&repo));
             }
             let chats = tg.list_chats().await?;
             if chats.is_empty() {
@@ -974,7 +974,7 @@ fn cmd(repo: &Path) -> String {
 
 fn open_meta(repo: &Path) -> Result<MetadataStore> {
     if !repo.join(DB_FILE).exists() {
-        bail!("nenhum repositório em {} — rode `{} init` primeiro", repo.display(), cmd(repo));
+        bail!("nenhum repositório em {}: rode `{} init` primeiro", repo.display(), cmd(repo));
     }
     infinityfs_app::open_meta(repo)
 }
@@ -987,7 +987,7 @@ async fn open_engine(repo: &Path) -> Result<Engine> {
 /// Acrescenta a dica de login quando a sessão do Telegram não está autorizada.
 fn login_hint(repo: &Path, e: anyhow::Error) -> anyhow::Error {
     if e.is::<TelegramNotAuthorized>() {
-        anyhow!("{e} — rode `{} login`", cmd(repo))
+        anyhow!("{e}. Rode `{} login`", cmd(repo))
     } else {
         e
     }
@@ -1062,7 +1062,7 @@ async fn restore(repo: &Path, kind: Option<BackendKind>, at: BackendArgs, force:
     // Um índice completo existente só é substituído com --force (e é guardado).
     if db.exists() && MetadataStore::open(&db)?.get_meta_str("format_version")?.is_some() {
         if !force {
-            bail!("já existe um índice em {} — use --force para substituí-lo (o atual será guardado)", db.display());
+            bail!("já existe um índice em {}: use --force para substituí-lo (o atual será guardado)", db.display());
         }
         let suffix = format!("bak-{}", infinityfs_core::metadata::now());
         for ext in ["", "-wal", "-shm"] {

@@ -324,7 +324,7 @@ struct LoginEvent {
     expires: Option<i64>,
 }
 
-/// Inicia o login — por QR Code se `phone` vier vazio; o progresso chega pelo
+/// Inicia o login (por QR Code se `phone` vier vazio); o progresso chega pelo
 /// evento `telegram-login` e as respostas (código, senha) vão por
 /// [`telegram_login_answer`]. [`telegram_login_cancel`] interrompe o QR Code.
 #[tauri::command]

@@ -70,8 +70,8 @@ pub(crate) async fn status_error(what: &str, resp: Response) -> Error {
         .or_else(|| xml_tag(&body, "s:message"))
         .unwrap_or_else(|| body.chars().take(200).collect::<String>().trim().to_owned());
     let hint = match status {
-        StatusCode::UNAUTHORIZED => " — usuário/senha ou chaves de acesso incorretos",
-        StatusCode::FORBIDDEN => " — acesso negado (confira as chaves e as permissões do bucket/pasta)",
+        StatusCode::UNAUTHORIZED => ": usuário/senha ou chaves de acesso incorretos",
+        StatusCode::FORBIDDEN => ": acesso negado (confira as chaves e as permissões do bucket/pasta)",
         _ => "",
     };
     if detail.is_empty() {

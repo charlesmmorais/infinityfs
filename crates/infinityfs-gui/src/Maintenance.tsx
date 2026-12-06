@@ -63,7 +63,7 @@ export default function Maintenance({ status }: { status: Status }) {
           </dd>
           <dt>Backend</dt>
           <dd className="ellipsis" title={repo.location}>
-            {backendLabel(repo.backend)} — {repo.location === "me" ? "Mensagens Salvas" : repo.location}
+            {backendLabel(repo.backend)}: {repo.location === "me" ? "Mensagens Salvas" : repo.location}
           </dd>
           <dt>Criptografia</dt>
           <dd>{repo.encrypted ? "AES-256-GCM" : "desativada"}</dd>
@@ -113,7 +113,7 @@ export default function Maintenance({ status }: { status: Status }) {
         {verifyResult && (
           <div className={verifyResult.failures.length ? "error" : "success"}>
             <p>
-              {verifyResult.files} arquivo(s), {verifyResult.chunks} bloco(s), {human(verifyResult.bytes)} conferidos —{" "}
+              {verifyResult.files} arquivo(s), {verifyResult.chunks} bloco(s), {human(verifyResult.bytes)} conferidos.{" "}
               {verifyResult.failures.length ? `${verifyResult.failures.length} com problema:` : "tudo íntegro."}
             </p>
             {verifyResult.failures.length > 0 && (
@@ -336,7 +336,7 @@ function StartupPanel({ status }: { status: Status }) {
           </label>
           {repo.encrypted && (
             <label>
-              Senha do repositório {thisReady ? "(já guardada — preencha só para trocar)" : ""}
+              Senha do repositório {thisReady ? "(já guardada; preencha só para trocar)" : ""}
               <input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
             </label>
           )}

@@ -3,7 +3,7 @@
 //! As preferências ficam em `settings.json` na pasta de configuração do app.
 //! A senha do repositório aberto automaticamente fica no cofre do sistema
 //! (Gerenciador de Credenciais no Windows, Keychain no macOS, keyring do
-//! kernel no Linux — este último só até reiniciar), nunca no arquivo.
+//! kernel no Linux, este último só até reiniciar), nunca no arquivo.
 
 use std::path::{Path, PathBuf};
 

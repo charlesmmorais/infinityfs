@@ -3,7 +3,7 @@
 //! É o segundo nível depois do [`ChunkCache`](crate::cache::ChunkCache) em
 //! memória: maior (GiB), sobrevive a reinícios e evita baixar de novo do
 //! backend. Como guarda os blocos **ainda cifrados**, o disco local nunca
-//! recebe conteúdo em claro por causa do cache — o preço é decifrar a cada
+//! recebe conteúdo em claro por causa do cache; o preço é decifrar a cada
 //! acerto, o que é muito mais barato que a rede.
 //!
 //! A ordem LRU é mantida em memória e persistida pela data de modificação dos

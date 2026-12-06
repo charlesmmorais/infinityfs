@@ -1,17 +1,17 @@
 //! Banco de metadados local (SQLite).
 //!
-//! * `chunks`          — blocos únicos, endereçados pelo SHA-256 do conteúdo
+//! * `chunks`: blocos únicos, endereçados pelo SHA-256 do conteúdo
 //!   (deduplicação), com contador de referências.
-//! * `files`           — arquivos lógicos (caminho virtual → tamanho, hash, datas).
-//! * `file_chunks`     — sequência de blocos de cada arquivo.
-//! * `dirs`            — pastas (inclusive as vazias). Toda pasta que contém
+//! * `files`: arquivos lógicos (caminho virtual → tamanho, hash, datas).
+//! * `file_chunks`: sequência de blocos de cada arquivo.
+//! * `dirs`: pastas (inclusive as vazias). Toda pasta que contém
 //!   um arquivo também tem uma linha aqui.
-//! * `pending_uploads` — arquivos gravados pela unidade virtual que ainda
+//! * `pending_uploads`: arquivos gravados pela unidade virtual que ainda
 //!   estão sendo enviados (sobrevive a quedas).
-//! * `versions`/`version_chunks` — versões anteriores de arquivos
+//! * `versions`/`version_chunks`: versões anteriores de arquivos
 //!   substituídos ou apagados. Os blocos de uma versão continuam contando no
 //!   refcount, então o `gc` não os apaga até a versão sair da retenção.
-//! * `meta`            — configuração do repositório (backend, sal, verificador…).
+//! * `meta`: configuração do repositório (backend, sal, verificador…).
 //!
 //! Caminhos são comparados sem diferenciar maiúsculas de minúsculas (como no
 //! Windows), mas a grafia original é preservada.

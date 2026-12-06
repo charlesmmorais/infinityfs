@@ -19,7 +19,7 @@ function describe(a: SyncActionInfo): string {
     case "deleteLocal":
       return `✕ apagar no computador ${a.rel}`;
     case "conflict":
-      return `⚠ conflito em ${a.rel} — cópia local guardada como ${a.keptAs}`;
+      return `⚠ conflito em ${a.rel}: cópia local guardada como ${a.keptAs}`;
   }
 }
 

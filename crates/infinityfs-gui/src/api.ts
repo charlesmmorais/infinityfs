@@ -267,7 +267,7 @@ export function rate(bytesPerSec: number): string {
 }
 
 export function fmtTime(secs: number | null | undefined): string {
-  if (!secs) return "—";
+  if (!secs) return "nunca";
   return new Date(secs * 1000).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
 }
 

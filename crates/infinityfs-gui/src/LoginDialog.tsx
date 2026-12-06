@@ -16,7 +16,7 @@ function QrCountdown(props: { expires: number }) {
     return () => clearInterval(t);
   }, []);
   const left = Math.max(0, Math.round(props.expires - now));
-  return <span className="muted small">{left > 0 ? `Código válido por ${left} s — um novo aparece sozinho.` : "Gerando um novo código…"}</span>;
+  return <span className="muted small">{left > 0 ? `Código válido por ${left} s. Um novo aparece sozinho.` : "Gerando um novo código…"}</span>;
 }
 
 export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onClose: () => void }) {
@@ -183,7 +183,7 @@ export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onC
             repositório.
           </p>
           <p className="warn small">
-            O arquivo telegram.session na pasta do repositório dá acesso total à sua conta do Telegram — proteja-o.
+            O arquivo telegram.session na pasta do repositório dá acesso total à sua conta do Telegram. Proteja-o.
           </p>
         </>
       );
@@ -200,7 +200,7 @@ export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onC
   }
 
   return (
-    <Modal title={`Login no Telegram — ${props.repo.name}`} onClose={close} footer={footer}>
+    <Modal title={`Login no Telegram: ${props.repo.name}`} onClose={close} footer={footer}>
       {body}
     </Modal>
   );

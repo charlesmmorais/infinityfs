@@ -173,7 +173,7 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
         <legend>Criptografia</legend>
         <label className="check">
           <input type="checkbox" checked={encrypt} onChange={(e) => setEncrypt(e.target.checked)} />
-          Cifrar os blocos (AES-256-GCM) — recomendado
+          Cifrar os blocos (AES-256-GCM), recomendado
         </label>
         {encrypt ? (
           <>

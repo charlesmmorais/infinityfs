@@ -1,6 +1,6 @@
 //! Backend Telegram (MTProto via `grammers`).
 //!
-//! Cada bloco vira um documento enviado para um chat de destino — por padrão
+//! Cada bloco vira um documento enviado para um chat de destino: por padrão
 //! as "Mensagens Salvas" da própria conta, ou um canal/grupo, público (`@nome`)
 //! ou privado (pelo id, ex.: `-1001234567890`; veja [`TelegramBackend::list_chats`]).
 //! A referência guardada nos metadados é o id da mensagem.
@@ -308,7 +308,7 @@ impl TelegramBackend {
         Ok(match target {
             // A referência genérica "eu" (InputPeerSelf) serve para enviar, mas o
             // grammers descarta, em `get_messages_by_id`, mensagens cujo chat não
-            // é exatamente o pedido — e elas voltam com o id real do usuário.
+            // é exatamente o pedido, e elas voltam com o id real do usuário.
             // Por isso usamos a referência real da conta.
             Target::SavedMessages => {
                 let me = self.client.get_me().await.map_err(backend_err)?;

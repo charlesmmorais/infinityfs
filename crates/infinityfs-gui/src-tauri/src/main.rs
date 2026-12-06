@@ -1,4 +1,4 @@
-//! `infinityfs-gui` — interface gráfica do InfinityFS (Tauri + React).
+//! `infinityfs-gui`: interface gráfica do InfinityFS (Tauri + React).
 //!
 //! O backend expõe comandos (repositórios, arquivos, montagem, manutenção) e
 //! o estado do monitor de transferências; o frontend em `../src` consulta o
