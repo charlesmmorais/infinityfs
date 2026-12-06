@@ -5,12 +5,14 @@ Os blocos podem ficar numa pasta/HD externo, no **Telegram**, em qualquer **S3**
 Cloudflare R2, Wasabi, MinIO…) ou num servidor **WebDAV** (Nextcloud, ownCloud, NAS…) — e mudar de
 um para outro quando quiser.
 
-> **Status: v1.0.** **Quatro backends** (local, Telegram, S3, WebDAV) com migração entre eles,
+> **Status: v1.1.** **Quatro backends** (local, Telegram, S3, WebDAV) com migração entre eles,
 > **versionamento** (versões anteriores e lixeira), **sincronização de pastas** nos dois sentidos,
 > **interface gráfica** (Tauri + React) com navegador de arquivos e monitor de transferências,
 > linha de comando completa, montagem como unidade do Windows via [WinFsp](https://winfsp.dev) ou
 > como pasta no **Linux via FUSE**, **backup cifrado do índice no backend** (com o backend e a
-> senha você reconstrói tudo) e **cache em disco + pré-busca**.
+> senha você reconstrói tudo) e **cache em disco + pré-busca**. Novo na 1.1: **login no Telegram
+> por QR Code**, **canal privado criado automaticamente**, ícone na **bandeja** e **início com o
+> sistema** já montando a unidade.
 
 ## Por que não usar só um "HD ilimitado no Telegram"?
 

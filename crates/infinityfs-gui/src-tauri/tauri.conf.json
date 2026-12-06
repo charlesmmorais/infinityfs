@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "InfinityFS",
   "mainBinaryName": "infinityfs-gui",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "identifier": "io.github.charlesmmorais.infinityfs",
   "build": {
     "frontendDist": "../dist",
