@@ -45,11 +45,16 @@ pub const MACHINE_KEYS: &[&str] = &[
 ];
 
 /// Pasta padrão do repositório: `%APPDATA%\InfinityFS\default` no Windows,
-/// `~/.local/share/InfinityFS/default` no Linux.
+/// `~/.local/share/InfinityFS/default` no Linux e
+/// `~/Library/Application Support/InfinityFS/default` no macOS.
 pub fn default_repo() -> PathBuf {
+    let mac = std::env::var_os("HOME")
+        .filter(|_| cfg!(target_os = "macos"))
+        .map(|h| PathBuf::from(h).join("Library/Application Support"));
     let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
         .map(PathBuf::from)
+        .or(mac)
+        .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("InfinityFS").join("default")

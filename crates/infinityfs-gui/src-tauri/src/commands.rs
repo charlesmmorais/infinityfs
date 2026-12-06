@@ -784,7 +784,7 @@ pub fn mount_points() -> MountPoints {
     {
         use infinityfs_app::mount;
         MountPoints {
-            supported: cfg!(any(windows, target_os = "linux")),
+            supported: mount::SUPPORTED,
             free: mount::free_drive_letters(),
             default: mount::default_mount_point(),
         }

@@ -1,0 +1,71 @@
+name: Release
+
+# Uma tag `v*` gera os pacotes do macOS e os anexa à release da tag (criada se
+# ainda não existir). Em pull requests que mexem neste arquivo, só compila e
+# guarda os pacotes como artefatos, para conferir.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS (.dmg universal + CLI)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: crates/infinityfs-gui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Dependências do frontend
+        working-directory: crates/infinityfs-gui
+        run: npm ci
+      # Sem assinatura da Apple (exige conta paga de desenvolvedor): o app sai
+      # com assinatura ad hoc (`signingIdentity: "-"`) e sem notarização.
+      - name: Interface gráfica (.dmg universal)
+        working-directory: crates/infinityfs-gui
+        run: npx tauri build --target universal-apple-darwin --bundles dmg
+      - name: CLI (binário universal)
+        run: |
+          cargo build --release -p infinityfs-cli --target aarch64-apple-darwin
+          cargo build --release -p infinityfs-cli --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create -output dist/infinityfs \
+            target/aarch64-apple-darwin/release/infinityfs \
+            target/x86_64-apple-darwin/release/infinityfs
+          lipo -info dist/infinityfs
+      - name: Juntar os pacotes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF_TYPE" == tag ]] || version="$(git rev-parse --short HEAD)"
+          dmg="$(ls target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)"
+          cp "$dmg" "dist/InfinityFS_${version}_macos_universal.dmg"
+          tar -czf "dist/infinityfs-cli_${version}_macos_universal.tar.gz" -C dist infinityfs
+          rm dist/infinityfs
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+      - name: Anexar à release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber

@@ -1,4 +1,4 @@
-//! Adaptador FUSE (Linux): expõe a [`Vfs`] como um ponto de montagem.
+//! Adaptador FUSE (Linux e macOS/macFUSE): expõe a [`Vfs`] como um ponto de montagem.
 //!
 //! O FUSE fala em *inodes* (números), a `Vfs` em caminhos. Este módulo mantém a
 //! tradução nos dois sentidos e atualiza os caminhos em renomeações. Os nomes
@@ -563,8 +563,14 @@ impl Mounted {
     }
 }
 
-/// Monta a `Vfs` em `opts.mount_point` (FUSE). Não exige root: usa o
-/// `fusermount3`/`fusermount` do sistema (pacote `fuse3`).
+#[cfg(target_os = "linux")]
+const HINT: &str = "o FUSE está instalado? `sudo apt install fuse3`";
+#[cfg(target_os = "macos")]
+const HINT: &str = "o macFUSE está instalado e a extensão foi permitida em Ajustes do Sistema › Privacidade e Segurança?";
+
+/// Monta a `Vfs` em `opts.mount_point` (FUSE). Não exige root: no Linux usa o
+/// `fusermount3`/`fusermount` do sistema (pacote `fuse3`); no macOS, a libfuse
+/// do macFUSE.
 pub fn mount(vfs: Arc<Vfs>, opts: &MountOptions) -> Result<Mounted, String> {
     let mp: &Path = &opts.mount_point;
     if !mp.is_dir() {
@@ -573,18 +579,25 @@ pub fn mount(vfs: Arc<Vfs>, opts: &MountOptions) -> Result<Mounted, String> {
     let mut config = Config::default();
     config.mount_options = vec![
         MountOption::FSName("infinityfs".into()),
+        #[cfg(target_os = "linux")]
         MountOption::Subtype("infinityfs".into()),
         MountOption::NoAtime,
         MountOption::NoDev,
         MountOption::NoSuid,
     ];
+    // Nome no Finder e sem arquivos `._*`/.DS_Store enviados ao backend.
+    #[cfg(target_os = "macos")]
+    config.mount_options.extend([
+        MountOption::CUSTOM("volname=InfinityFS".into()),
+        MountOption::CUSTOM("noappledouble".into()),
+    ]);
     if opts.allow_other {
         config.acl = fuser::SessionACL::All;
     }
     config.n_threads = Some(4);
     let fs = InfinityFuse::new(Arc::clone(&vfs));
     let session = fuser::spawn_mount(fs, mp, &config).map_err(|e| {
-        format!("montagem em {} falhou: {e} (o FUSE está instalado? `sudo apt install fuse3`)", mp.display())
+        format!("montagem em {} falhou: {e} ({HINT})", mp.display())
     })?;
     Ok(Mounted { session, vfs })
 }

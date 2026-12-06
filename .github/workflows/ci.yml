@@ -59,12 +59,35 @@ jobs:
       - name: Testes
         run: cargo test --workspace --exclude infinityfs-gui
 
+  macos:
+    name: macOS (testes + compilação com macFUSE)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --exclude infinityfs-gui --all-targets -- -D warnings
+      - name: Testes
+        run: cargo test --workspace --exclude infinityfs-gui
+      # A montagem não dá para testar aqui (a extensão do macFUSE precisa ser
+      # aprovada à mão), mas o código atrás da feature `macfuse` precisa compilar.
+      - name: Instalar macFUSE (só para compilar)
+        run: |
+          brew install --cask macfuse
+          command -v pkg-config || brew install pkgconf
+          pkg-config --modversion fuse
+      - name: Clippy com montagem (macFUSE)
+        run: cargo clippy -p infinityfs-cli -p infinityfs-vfs --features infinityfs-cli/macfuse,infinityfs-vfs/macfuse --all-targets -- -D warnings
+
   gui:
     name: Interface gráfica (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
