@@ -8,6 +8,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, backendLabel, BackendKind, Chat, errorCode, errorMessage, human, MigrateResult, RepoInfo } from "./api";
 import { emptyS3, emptyWebDav, S3Fields, s3Problem, WebDavFields, webDavProblem } from "./RemoteFields";
 import { Modal, Progress, Spinner } from "./ui";
+import { t, tx } from "./i18n";
 
 type Kind = BackendKind;
 
@@ -62,13 +63,13 @@ export default function MigrateDialog(props: {
 
   const current = repo.location ?? "";
   const problem = (() => {
-    if (kind === "local") return path ? null : "Escolha a nova pasta dos blocos.";
-    if (kind === "s3") return s3Problem(s3) ?? (repo.encrypted && !pass ? "Informe a senha do repositório." : null);
-    if (kind === "webdav") return webDavProblem(webdav) ?? (repo.encrypted && !pass ? "Informe a senha do repositório." : null);
-    if (!isTelegram && apiIdNum === undefined) return "Informe o api_id do Telegram.";
-    if (!target) return "Escolha o chat de destino.";
-    if (isTelegram && target === current) return "O repositório já usa esse chat.";
-    if (repo.encrypted && !pass) return "Informe a senha do repositório.";
+    if (kind === "local") return path ? null : t("Escolha a nova pasta dos blocos.");
+    if (kind === "s3") return s3Problem(s3) ?? (repo.encrypted && !pass ? t("Informe a senha do repositório.") : null);
+    if (kind === "webdav") return webDavProblem(webdav) ?? (repo.encrypted && !pass ? t("Informe a senha do repositório.") : null);
+    if (!isTelegram && apiIdNum === undefined) return t("Informe o api_id do Telegram.");
+    if (!target) return t("Escolha o chat de destino.");
+    if (isTelegram && target === current) return t("O repositório já usa esse chat.");
+    if (repo.encrypted && !pass) return t("Informe a senha do repositório.");
     return null;
   })();
 
@@ -92,7 +93,7 @@ export default function MigrateDialog(props: {
       setResult(r);
     } catch (e) {
       if (errorCode(e) === "telegramLogin") props.onNeedLogin(apiIdNum);
-      setError(errorCode(e) === "wrongPassphrase" ? "Senha incorreta." : errorMessage(e));
+      setError(errorCode(e) === "wrongPassphrase" ? t("Senha incorreta.") : errorMessage(e));
     }
     setRunning(false);
   };
@@ -100,25 +101,28 @@ export default function MigrateDialog(props: {
   if (result) {
     return (
       <Modal
-        title="Destino alterado"
+        title={t("Destino alterado")}
         onClose={() => props.onClose(true)}
         footer={
           <button className="primary" onClick={() => props.onClose(true)}>
-            Pronto
+            {t("Pronto")}
           </button>
         }
       >
         <p className="success">
-          {result.copied} bloco(s) {result.forwarded ? "encaminhados dentro do Telegram" : "copiados"}. O repositório já usa o
-          novo destino, e o backup do índice foi enviado para lá.
+          {(result.forwarded
+            ? t("{n} bloco(s) encaminhados dentro do Telegram.", { n: result.copied })
+            : t("{n} bloco(s) copiados.", { n: result.copied })) +
+            " " +
+            t("O repositório já usa o novo destino, e o backup do índice foi enviado para lá.")}
         </p>
         {deleteOld ? (
           <p>
-            Destino antigo: {result.deletedOld} item(ns) apagado(s)
-            {result.deleteFailures > 0 && `, ${result.deleteFailures} falha(s)`}.
+            {t("Destino antigo: {n} item(ns) apagado(s)", { n: result.deletedOld })}
+            {result.deleteFailures > 0 && ", " + t("{n} falha(s)", { n: result.deleteFailures })}.
           </p>
         ) : (
-          <p className="muted">Os dados antigos continuam no destino anterior; apague-os manualmente se quiser.</p>
+          <p className="muted">{t("Os dados antigos continuam no destino anterior; apague-os manualmente se quiser.")}</p>
         )}
       </Modal>
     );
@@ -126,30 +130,30 @@ export default function MigrateDialog(props: {
 
   return (
     <Modal
-      title={`Mudar destino: ${repo.name}`}
+      title={t("Mudar destino: {name}", { name: repo.name })}
       wide
       onClose={running ? undefined : () => props.onClose(false)}
       footer={
         <>
           <span className="muted small grow">{running ? "" : problem ?? ""}</span>
           <button onClick={() => props.onClose(false)} disabled={running}>
-            Cancelar
+            {t("Cancelar")}
           </button>
           <button className="primary" disabled={running || !!problem} onClick={run}>
-            {running ? <Spinner /> : "Mudar destino"}
+            {running ? <Spinner /> : t("Mudar destino")}
           </button>
         </>
       }
     >
       <p className="muted small">
-        Atual: {backendLabel(repo.backend)}, {current === "me" ? "Mensagens Salvas" : current}
+        {t("Atual:")} {backendLabel(repo.backend)}, {current === "me" ? t("Mensagens Salvas") : current}
       </p>
       <div className="segmented">
         <button className={kind === "telegram" ? "on" : ""} disabled={running} onClick={() => setKind("telegram")}>
-          Chat do Telegram
+          {t("Chat do Telegram")}
         </button>
         <button className={kind === "local" ? "on" : ""} disabled={running} onClick={() => setKind("local")}>
-          Pasta / disco
+          {t("Pasta / disco")}
         </button>
         <button className={kind === "s3" ? "on" : ""} disabled={running} onClick={() => setKind("s3")}>
           S3
@@ -164,21 +168,23 @@ export default function MigrateDialog(props: {
           {!isTelegram && (
             <div className="row">
               <label className="grow">
-                api_id (de my.telegram.org)
+                {t("api_id (de my.telegram.org)")}
                 <input inputMode="numeric" value={apiId} onChange={(e) => setApiId(e.target.value.trim())} />
               </label>
               <button disabled={apiIdNum === undefined || loadingChats} onClick={loadChats}>
-                Carregar chats
+                {t("Carregar chats")}
               </button>
             </div>
           )}
           <p className="muted small">
-            Escolha um <strong>canal privado</strong> seu ou crie um novo aqui (só você como membro, sem link público).
-            Ele não aparece na busca e ninguém mais tem acesso; os blocos continuam cifrados.
+            {tx(
+              "Escolha um {private} seu ou crie um novo aqui (só você como membro, sem link público). Ele não aparece na busca e ninguém mais tem acesso; os blocos continuam cifrados.",
+              { private: <strong>{t("canal privado")}</strong> },
+            )}
           </p>
           {loadingChats ? (
             <p>
-              <Spinner /> Carregando seus canais e grupos…
+              <Spinner /> {t("Carregando seus canais e grupos…")}
             </p>
           ) : (
             chats && (
@@ -190,12 +196,12 @@ export default function MigrateDialog(props: {
                     checked={target.startsWith("new:")}
                     onChange={() => setTarget(`new:${newChannel.trim() || "InfinityFS"}`)}
                   />
-                  <span className="grow">Criar canal privado novo</span>
+                  <span className="grow">{t("Criar canal privado novo")}</span>
                   <input
                     className="inline-name"
                     value={newChannel}
                     maxLength={128}
-                    aria-label="Nome do canal novo"
+                    aria-label={t("Nome do canal novo")}
                     onChange={(e) => {
                       setNewChannel(e.target.value);
                       setTarget(`new:${e.target.value.trim() || "InfinityFS"}`);
@@ -204,7 +210,7 @@ export default function MigrateDialog(props: {
                 </label>
                 <label className="check">
                   <input type="radio" name="chat" checked={target === "me"} onChange={() => setTarget("me")} />
-                  Mensagens Salvas
+                  {t("Mensagens Salvas")}
                 </label>
                 {chats.map((c) => (
                   <label key={c.id} className={`check ${c.canPost ? "" : "disabled"}`}>
@@ -216,15 +222,15 @@ export default function MigrateDialog(props: {
                       onChange={() => setTarget(String(c.id))}
                     />
                     <span className="grow">
-                      {c.title} <span className="muted small">({c.kind})</span>
+                      {c.title} <span className="muted small">({t(c.kind)})</span>
                     </span>
-                    {c.username && <span className="warn small">público: @{c.username}</span>}
-                    {!c.canPost && <span className="muted small">sem permissão para publicar</span>}
+                    {c.username && <span className="warn small">{t("público:")} @{c.username}</span>}
+                    {!c.canPost && <span className="muted small">{t("sem permissão para publicar")}</span>}
                   </label>
                 ))}
-                {chats.length === 0 && <p className="muted">Nenhum canal ou grupo encontrado.</p>}
+                {chats.length === 0 && <p className="muted">{t("Nenhum canal ou grupo encontrado.")}</p>}
                 <button className="link" onClick={loadChats}>
-                  Atualizar lista
+                  {t("Atualizar lista")}
                 </button>
               </div>
             )
@@ -236,16 +242,16 @@ export default function MigrateDialog(props: {
         <WebDavFields value={webdav} onChange={setWebdav} disabled={running} />
       ) : (
         <label>
-          Nova pasta dos blocos
+          {t("Nova pasta dos blocos")}
           <div className="row">
             <input className="grow" value={path} onChange={(e) => setPath(e.target.value)} />
             <button
               onClick={async () => {
-                const d = await openDialog({ directory: true, title: "Nova pasta dos blocos" });
+                const d = await openDialog({ directory: true, title: t("Nova pasta dos blocos") });
                 if (typeof d === "string") setPath(d);
               }}
             >
-              Escolher…
+              {t("Escolher…")}
             </button>
           </div>
         </label>
@@ -253,25 +259,27 @@ export default function MigrateDialog(props: {
 
       {repo.encrypted && (
         <label>
-          Senha do repositório
+          {t("Senha do repositório")}
           <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} />
         </label>
       )}
       <label className="check">
         <input type="checkbox" checked={deleteOld} onChange={(e) => setDeleteOld(e.target.checked)} />
-        Depois de concluir, apagar os blocos e backups do destino antigo
+        {t("Depois de concluir, apagar os blocos e backups do destino antigo")}
       </label>
       <p className="muted small">
-        Entre chats do Telegram os blocos são encaminhados (rápido, sem baixar nada); nos demais casos cada bloco é baixado
-        e reenviado como está (cifrado). Se for interrompida, a migração continua de onde parou na próxima vez; até
-        terminar, o repositório segue usando o destino atual.
+        {t(
+          "Entre chats do Telegram os blocos são encaminhados (rápido, sem baixar nada); nos demais casos cada bloco é baixado e reenviado como está (cifrado). Se for interrompida, a migração continua de onde parou na próxima vez; até terminar, o repositório segue usando o destino atual.",
+        )}
       </p>
 
       {running && (
         <div>
           <Progress value={progress?.done ?? 0} total={progress?.total ?? 0} />
           <p className="muted small">
-            {progress ? `${progress.done} de ${progress.total} bloco(s) · ${human(progress.bytes)}` : "Conectando…"}
+            {progress
+              ? t("{done} de {total} bloco(s)", { done: progress.done, total: progress.total }) + " · " + human(progress.bytes)
+              : t("Conectando…")}
           </p>
         </div>
       )}

@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { fmtClock, human, LogEntry, rate, Status, Transfer } from "./api";
 import type { RatePoint } from "./App";
 import { Progress } from "./ui";
+import { t, t as tr } from "./i18n";
 
 export default function Monitor(props: { status: Status; log: LogEntry[]; history: RatePoint[] }) {
   const { status, history } = props;
@@ -25,49 +26,53 @@ export default function Monitor(props: { status: Status; log: LogEntry[]; histor
     <div className="monitor">
       <section className="panel chart-panel">
         <div className="row between">
-          <h3>Velocidade</h3>
+          <h3>{t("Velocidade")}</h3>
           <div className="legend">
-            <span className="up">■ envio {rate(last.up)}</span>
-            <span className="down">■ recebimento {rate(last.down)}</span>
+            <span className="up">■ {t("envio")} {rate(last.up)}</span>
+            <span className="down">■ {t("recebimento")} {rate(last.down)}</span>
           </div>
         </div>
         <RateChart history={history} />
         <div className="muted small">
-          Média (10 s): ↑ {rate(avg("up"))} · ↓ {rate(avg("down"))}
+          {t("Média (10 s):")} ↑ {rate(avg("up"))} · ↓ {rate(avg("down"))}
         </div>
       </section>
 
       <section className="panel stats">
-        <h3>Nesta sessão</h3>
+        <h3>{t("Nesta sessão")}</h3>
         <dl className="facts">
-          <dt>Enviado</dt>
+          <dt>{t("Enviado")}</dt>
           <dd>
-            {human(c.bytesUp)} em {c.chunksUp} bloco(s)
+            {t("{size} em {n} bloco(s)", { size: human(c.bytesUp), n: c.chunksUp })}
           </dd>
-          <dt>Deduplicado</dt>
-          <dd>{c.chunksDedup} bloco(s) não precisaram ser enviados</dd>
-          <dt>Recebido</dt>
+          <dt>{t("Deduplicado")}</dt>
+          <dd>{t("{n} bloco(s) não precisaram ser enviados", { n: c.chunksDedup })}</dd>
+          <dt>{t("Recebido")}</dt>
           <dd>
-            {human(c.bytesDown)} em {c.chunksDown} bloco(s)
+            {t("{size} em {n} bloco(s)", { size: human(c.bytesDown), n: c.chunksDown })}
           </dd>
-          <dt>Leituras do cache</dt>
+          <dt>{t("Leituras do cache")}</dt>
           <dd>
-            {readTotal ? Math.round((100 * readHits) / readTotal) : 0}% ({c.hitsMemory} memória, {c.hitsDisk} disco)
+            {t("{pct}% ({mem} memória, {disk} disco)", {
+              pct: readTotal ? Math.round((100 * readHits) / readTotal) : 0,
+              mem: c.hitsMemory,
+              disk: c.hitsDisk,
+            })}
           </dd>
         </dl>
       </section>
 
       <section className="panel transfers">
         <h3>
-          Em andamento <span className="muted">({files.length})</span>
+          {t("Em andamento")} <span className="muted">({files.length})</span>
         </h3>
-        {files.length === 0 && <p className="muted">Nenhuma transferência no momento.</p>}
+        {files.length === 0 && <p className="muted">{t("Nenhuma transferência no momento.")}</p>}
         {files.map((t) => (
           <TransferRow key={t.id} t={t} />
         ))}
         {blocks.length > 0 && (
           <>
-            <h4>Blocos sendo baixados ({blocks.length})</h4>
+            <h4>{t("Blocos sendo baixados ({n})", { n: blocks.length })}</h4>
             {blocks.map((t) => (
               <TransferRow key={t.id} t={t} compact />
             ))}
@@ -77,15 +82,17 @@ export default function Monitor(props: { status: Status; log: LogEntry[]; histor
 
       <section className="panel queue">
         <h3>
-          Fila de envio <span className="muted">({status.queue.length})</span>
+          {t("Fila de envio")} <span className="muted">({status.queue.length})</span>
         </h3>
         {status.queue.length === 0 ? (
-          <p className="muted">Tudo enviado.</p>
+          <p className="muted">{t("Tudo enviado.")}</p>
         ) : (
           <>
             <p className="muted small">
-              {human(status.queue.reduce((s, q) => s + q.size, 0))} aguardando. Os arquivos já estão seguros no disco local e
-              são enviados em segundo plano.
+              {t(
+                "{size} aguardando. Os arquivos já estão seguros no disco local e são enviados em segundo plano.",
+                { size: human(status.queue.reduce((s, q) => s + q.size, 0)) },
+              )}
             </p>
             <ul className="plain">
               {status.queue.slice(0, 200).map((q) => (
@@ -112,11 +119,11 @@ function TransferRow({ t, compact }: { t: Transfer; compact?: boolean }) {
     <div className={`transfer ${compact ? "compact" : ""}`}>
       <div className="row between">
         <span className="ellipsis" title={t.label}>
-          <span className={`dir ${t.kind}`}>{t.kind === "upload" ? "↑" : "↓"}</span> {t.label}
+          <span className={`dir ${t.kind}`}>{t.kind === "upload" ? "↑" : "↓"}</span> {transferLabel(t.label)}
         </span>
         <span className="muted small nowrap">
           {human(t.done)}
-          {t.total > 0 && ` de ${human(t.total)}`}
+          {t.total > 0 && " " + tr("de") + " " + human(t.total)}
           {!compact && ` · ${rate(speed)}`}
           {!compact && eta !== null && ` · ${fmtEta(eta)}`}
         </span>
@@ -124,6 +131,11 @@ function TransferRow({ t, compact }: { t: Transfer; compact?: boolean }) {
       <Progress value={t.done} total={t.total} />
     </div>
   );
+}
+
+/** O backend rotula leituras sob demanda como "bloco <id>". */
+function transferLabel(label: string): string {
+  return label.startsWith("bloco ") ? tr("bloco") + label.slice(5) : label;
 }
 
 function fmtEta(secs: number): string {
@@ -144,7 +156,7 @@ function RateChart({ history }: { history: RatePoint[] }) {
     return `M${x0.toFixed(1)},${H} L${pts.join(" L")} L${W},${H} Z`;
   };
   return (
-    <svg className="chart" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Gráfico de velocidade">
+    <svg className="chart" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={tr("Gráfico de velocidade")}>
       <line x1="0" y1={H / 2} x2={W} y2={H / 2} className="grid" />
       <path d={path("down")} className="area down" />
       <path d={path("up")} className="area up" />
@@ -164,13 +176,13 @@ function LogPanel({ log }: { log: LogEntry[] }) {
   return (
     <section className="panel log">
       <div className="row between">
-        <h3>Registro</h3>
+        <h3>{tr("Registro")}</h3>
         <label className="check small">
           <input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} />
-          só avisos e erros
+          {tr("só avisos e erros")}
         </label>
       </div>
-      {rows.length === 0 && <p className="muted">Nenhum evento.</p>}
+      {rows.length === 0 && <p className="muted">{tr("Nenhum evento.")}</p>}
       <ul className="plain">
         {rows.map((e) => (
           <li key={e.seq} className={`log-${e.level}`}>

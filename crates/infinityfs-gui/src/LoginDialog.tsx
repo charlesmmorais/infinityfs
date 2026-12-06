@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage, RepoInfo } from "./api";
 import { Modal, Spinner } from "./ui";
+import { t, tx } from "./i18n";
 
 type Stage = "start" | "waiting" | "qr" | "code" | "password" | "done" | "error";
 type Method = "qr" | "phone";
@@ -16,7 +17,7 @@ function QrCountdown(props: { expires: number }) {
     return () => clearInterval(t);
   }, []);
   const left = Math.max(0, Math.round(props.expires - now));
-  return <span className="muted small">{left > 0 ? `Código válido por ${left} s. Um novo aparece sozinho.` : "Gerando um novo código…"}</span>;
+  return <span className="muted small">{left > 0 ? t("Código válido por {s} s. Um novo aparece sozinho.", { s: left }) : t("Gerando um novo código…")}</span>;
 }
 
 export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onClose: () => void }) {
@@ -77,15 +78,15 @@ export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onC
         >
           <div className="segmented">
             <button type="button" className={method === "qr" ? "on" : ""} onClick={() => setMethod("qr")}>
-              QR Code
+              {t("QR Code")}
             </button>
             <button type="button" className={method === "phone" ? "on" : ""} onClick={() => setMethod("phone")}>
-              Telefone e código
+              {t("Telefone e código")}
             </button>
           </div>
           {method === "phone" && (
             <label>
-              Telefone (formato internacional)
+              {t("Telefone (formato internacional)")}
               <input autoFocus value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+5561999999999" />
             </label>
           )}
@@ -98,7 +99,7 @@ export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onC
               onChange={(e) => setApiHash(e.target.value)}
             />
           </label>
-          <p className="muted small">O api_hash vem de my.telegram.org e não é salvo. A sessão fica na pasta do repositório.</p>
+          <p className="muted small">{t("O api_hash vem de my.telegram.org e não é salvo. A sessão fica na pasta do repositório.")}</p>
         </form>
       );
       footer = (
@@ -107,14 +108,14 @@ export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onC
           disabled={(method === "phone" && !phone.trim()) || !apiHash.trim()}
           onClick={start}
         >
-          {method === "qr" ? "Mostrar QR Code" : "Enviar código"}
+          {method === "qr" ? t("Mostrar QR Code") : t("Enviar código")}
         </button>
       );
       break;
     case "waiting":
       body = (
         <p>
-          <Spinner /> Falando com o Telegram…
+          <Spinner /> {t("Falando com o Telegram…")}
         </p>
       );
       break;
@@ -124,11 +125,9 @@ export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onC
           {/* SVG gerado localmente pelo InfinityFS (crate qrcode), não vem da rede. */}
           <div className="qr" dangerouslySetInnerHTML={{ __html: detail ?? "" }} />
           <ol className="small">
-            <li>Abra o Telegram no celular.</li>
-            <li>
-              Vá em <b>Configurações › Dispositivos › Conectar dispositivo</b>.
-            </li>
-            <li>Aponte a câmera para este código.</li>
+            <li>{t("Abra o Telegram no celular.")}</li>
+            <li>{tx("Vá em {path}.", { path: <b>{t("Configurações › Dispositivos › Conectar dispositivo")}</b> })}</li>
+            <li>{t("Aponte a câmera para este código.")}</li>
           </ol>
           {expires && <QrCountdown expires={expires} />}
         </div>
@@ -141,7 +140,7 @@ export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onC
             setStage("start");
           }}
         >
-          Usar telefone e código
+          {t("Usar telefone e código")}
         </button>
       );
       break;
@@ -156,8 +155,8 @@ export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onC
         >
           <label>
             {stage === "code"
-              ? "Código recebido no app do Telegram"
-              : `Senha da verificação em duas etapas${detail ? ` (dica: ${detail})` : ""}`}
+              ? t("Código recebido no app do Telegram")
+              : t("Senha da verificação em duas etapas") + (detail ? " " + t("(dica: {hint})", { hint: detail }) : "")}
             <input
               autoFocus
               type={stage === "password" ? "password" : "text"}
@@ -170,37 +169,36 @@ export default function LoginDialog(props: { repo: RepoInfo; apiId?: number; onC
       );
       footer = (
         <button className="primary" disabled={!answer} onClick={send}>
-          Continuar
+          {t("Continuar")}
         </button>
       );
       break;
     case "done":
       body = (
         <>
-          <p className="success">Login feito como {detail}.</p>
+          <p className="success">{t("Login feito como {user}.", { user: detail ?? "" })}</p>
           <p className="muted small">
-            Para guardar os blocos num canal privado em vez das Mensagens Salvas, use “Mudar destino” no cartão do
-            repositório.
+            {t("Para guardar os blocos num canal privado em vez das Mensagens Salvas, use “Mudar destino” no cartão do repositório.")}
           </p>
           <p className="warn small">
-            O arquivo telegram.session na pasta do repositório dá acesso total à sua conta do Telegram. Proteja-o.
+            {t("O arquivo telegram.session na pasta do repositório dá acesso total à sua conta do Telegram. Proteja-o.")}
           </p>
         </>
       );
       footer = (
         <button className="primary" onClick={props.onClose}>
-          Pronto
+          {t("Pronto")}
         </button>
       );
       break;
     case "error":
       body = <p className="error">{detail}</p>;
-      footer = <button onClick={() => setStage("start")}>Tentar de novo</button>;
+      footer = <button onClick={() => setStage("start")}>{t("Tentar de novo")}</button>;
       break;
   }
 
   return (
-    <Modal title={`Login no Telegram: ${props.repo.name}`} onClose={close} footer={footer}>
+    <Modal title={t("Login no Telegram: {name}", { name: props.repo.name })} onClose={close} footer={footer}>
       {body}
     </Modal>
   );

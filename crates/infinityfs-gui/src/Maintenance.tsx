@@ -15,6 +15,8 @@ import {
   VersionPolicy,
 } from "./api";
 import { Spinner, useToast } from "./ui";
+import { LanguageSelect } from "./LanguageSelect";
+import { t, tx } from "./i18n";
 
 export default function Maintenance({ status }: { status: Status }) {
   const repo = status.repo!;
@@ -37,15 +39,16 @@ export default function Maintenance({ status }: { status: Status }) {
 
   const gc = async () => {
     const ok = await ask(
-      "Apagar do backend os blocos que nenhum arquivo usa mais? Isso libera espaço e não pode ser desfeito " +
-        "(snapshots antigos do índice podem deixar de ser restauráveis por completo).",
-      { title: "Liberar espaço", kind: "warning", okLabel: "Liberar", cancelLabel: "Cancelar" },
+      t(
+        "Apagar do backend os blocos que nenhum arquivo usa mais? Isso libera espaço e não pode ser desfeito (snapshots antigos do índice podem deixar de ser restauráveis por completo).",
+      ),
+      { title: t("Liberar espaço"), kind: "warning", okLabel: t("Liberar"), cancelLabel: t("Cancelar") },
     );
     if (!ok) return;
     setCollecting(true);
     try {
       const [n, bytes] = await api.gc();
-      toast("success", `${n} bloco(s) removido(s), ${human(bytes)} liberados.`);
+      toast("success", t("{n} bloco(s) removido(s), {size} liberados.", { n, size: human(bytes) }));
     } catch (e) {
       toast("error", errorMessage(e));
     }
@@ -55,30 +58,30 @@ export default function Maintenance({ status }: { status: Status }) {
   return (
     <div className="maintenance">
       <section className="panel">
-        <h3>Repositório</h3>
+        <h3>{t("Repositório")}</h3>
         <dl className="facts">
-          <dt>Pasta</dt>
+          <dt>{t("Pasta")}</dt>
           <dd className="ellipsis" title={repo.path}>
             {repo.path}
           </dd>
           <dt>Backend</dt>
           <dd className="ellipsis" title={repo.location}>
-            {backendLabel(repo.backend)}: {repo.location === "me" ? "Mensagens Salvas" : repo.location}
+            {backendLabel(repo.backend)}: {repo.location === "me" ? t("Mensagens Salvas") : repo.location}
           </dd>
-          <dt>Criptografia</dt>
-          <dd>{repo.encrypted ? "AES-256-GCM" : "desativada"}</dd>
-          <dt>Arquivos</dt>
+          <dt>{t("Criptografia")}</dt>
+          <dd>{repo.encrypted ? "AES-256-GCM" : t("desativada")}</dd>
+          <dt>{t("Arquivos")}</dt>
           <dd>
             {repo.files} ({human(repo.logicalBytes)})
           </dd>
-          <dt>Blocos únicos</dt>
+          <dt>{t("Blocos únicos")}</dt>
           <dd>{repo.uniqueChunks}</dd>
-          <dt>No backend</dt>
+          <dt>{t("No backend")}</dt>
           <dd>
             {human(repo.storedBytes)}
-            {saving >= 0.1 && ` (economia de ${saving.toFixed(1)}%)`}
+            {saving >= 0.1 && " " + t("(economia de {pct}%)", { pct: saving.toFixed(1) })}
           </dd>
-          <dt>Backup do índice</dt>
+          <dt>{t("Backup do índice")}</dt>
           <dd>{fmtTime(repo.lastBackup)}</dd>
         </dl>
         <div className="row">
@@ -86,35 +89,40 @@ export default function Maintenance({ status }: { status: Status }) {
             onClick={() =>
               api
                 .backupNow()
-                .then(() => toast("success", "Backup do índice enviado."))
+                .then(() => toast("success", t("Backup do índice enviado.")))
                 .catch((e) => toast("error", errorMessage(e)))
             }
           >
-            Enviar backup do índice agora
+            {t("Enviar backup do índice agora")}
           </button>
         </div>
       </section>
 
       <section className="panel">
-        <h3>Integridade</h3>
+        <h3>{t("Integridade")}</h3>
         <p className="muted">
-          Baixa e confere todos os blocos de todos os arquivos (pode demorar e consumir banda). Use depois de restaurar um
-          backup ou para conferir o backend.
+          {t(
+            "Baixa e confere todos os blocos de todos os arquivos (pode demorar e consumir banda). Use depois de restaurar um backup ou para conferir o backend.",
+          )}
         </p>
         <button className="primary" disabled={verifying} onClick={verify}>
           {verifying ? (
             <>
-              <Spinner /> Verificando…
+              <Spinner /> {t("Verificando…")}
             </>
           ) : (
-            "Verificar integridade"
+            t("Verificar integridade")
           )}
         </button>
         {verifyResult && (
           <div className={verifyResult.failures.length ? "error" : "success"}>
             <p>
-              {verifyResult.files} arquivo(s), {verifyResult.chunks} bloco(s), {human(verifyResult.bytes)} conferidos.{" "}
-              {verifyResult.failures.length ? `${verifyResult.failures.length} com problema:` : "tudo íntegro."}
+              {t("{files} arquivo(s), {chunks} bloco(s), {size} conferidos.", {
+                files: verifyResult.files,
+                chunks: verifyResult.chunks,
+                size: human(verifyResult.bytes),
+              })}{" "}
+              {verifyResult.failures.length ? t("{n} com problema:", { n: verifyResult.failures.length }) : t("tudo íntegro.")}
             </p>
             {verifyResult.failures.length > 0 && (
               <ul>
@@ -134,29 +142,39 @@ export default function Maintenance({ status }: { status: Status }) {
       <StartupPanel status={status} />
 
       <section className="panel">
-        <h3>Liberar espaço no backend</h3>
+        <h3>{t("Idioma")}</h3>
+        <LanguageSelect />
+      </section>
+
+      <section className="panel">
+        <h3>{t("Liberar espaço no backend")}</h3>
         <p className="muted">
-          Blocos que nenhum arquivo nem versão guardada usa mais são apagados do backend. Exige a unidade desmontada e
-          nenhum envio pendente.
+          {t(
+            "Blocos que nenhum arquivo nem versão guardada usa mais são apagados do backend. Exige a unidade desmontada e nenhum envio pendente.",
+          )}
         </p>
         <button
           disabled={collecting || !!repo.mountPoint || status.queue.length > 0}
           onClick={gc}
-          title={repo.mountPoint ? "Desmonte a unidade primeiro" : status.queue.length ? "Espere os envios terminarem" : ""}
+          title={repo.mountPoint ? t("Desmonte a unidade primeiro") : status.queue.length ? t("Espere os envios terminarem") : ""}
         >
-          {collecting ? <Spinner /> : "Liberar espaço"}
+          {collecting ? <Spinner /> : t("Liberar espaço")}
         </button>
       </section>
 
       <section className="panel">
-        <h3>Cache em disco</h3>
+        <h3>{t("Cache em disco")}</h3>
         <p className="muted">
-          Blocos baixados ficam guardados (cifrados) na pasta do repositório para leituras repetidas não irem ao backend.
+          {t("Blocos baixados ficam guardados (cifrados) na pasta do repositório para leituras repetidas não irem ao backend.")}
         </p>
         <dl className="facts">
-          <dt>Em uso</dt>
+          <dt>{t("Em uso")}</dt>
           <dd>
-            {human(repo.diskCacheBytes)} de {human(repo.diskCacheLimit)} ({repo.diskCacheBlocks} bloco(s))
+            {t("{used} de {limit} ({n} bloco(s))", {
+              used: human(repo.diskCacheBytes),
+              limit: human(repo.diskCacheLimit),
+              n: repo.diskCacheBlocks,
+            })}
           </dd>
         </dl>
         <button
@@ -164,11 +182,11 @@ export default function Maintenance({ status }: { status: Status }) {
           onClick={() =>
             api
               .clearCache()
-              .then(() => toast("success", "Cache em disco esvaziado."))
+              .then(() => toast("success", t("Cache em disco esvaziado.")))
               .catch((e) => toast("error", errorMessage(e)))
           }
         >
-          Esvaziar cache
+          {t("Esvaziar cache")}
         </button>
       </section>
     </div>
@@ -200,11 +218,11 @@ function VersionsPanel({ status }: { status: Status }) {
   const save = async () => {
     const next = { keep: Number(keep), maxDays: Number(days) };
     if (next.keep === 0 && repo.versions > 0) {
-      const ok = await ask(`Desligar o versionamento apaga as ${repo.versions} versão(ões) guardada(s) e a lixeira. Continuar?`, {
-        title: "Desligar versões",
+      const ok = await ask(t("Desligar o versionamento apaga as {n} versão(ões) guardada(s) e a lixeira. Continuar?", { n: repo.versions }), {
+        title: t("Desligar versões"),
         kind: "warning",
-        okLabel: "Desligar",
-        cancelLabel: "Cancelar",
+        okLabel: t("Desligar"),
+        cancelLabel: t("Cancelar"),
       });
       if (!ok) return;
     }
@@ -212,7 +230,7 @@ function VersionsPanel({ status }: { status: Status }) {
     try {
       const n = await api.setVersionPolicy(next);
       setPolicy(next);
-      toast("success", n > 0 ? `Retenção salva; ${n} versão(ões) fora dela apagada(s).` : "Retenção salva.");
+      toast("success", n > 0 ? t("Retenção salva; {n} versão(ões) fora dela apagada(s).", { n }) : t("Retenção salva."));
     } catch (e) {
       toast("error", errorMessage(e));
     }
@@ -221,29 +239,28 @@ function VersionsPanel({ status }: { status: Status }) {
 
   return (
     <section className="panel">
-      <h3>Versões e lixeira</h3>
+      <h3>{t("Versões e lixeira")}</h3>
       <p className="muted">
-        Ao substituir ou apagar um arquivo, o conteúdo anterior é guardado. Partes iguais entre versões não ocupam espaço
-        de novo.
+        {t("Ao substituir ou apagar um arquivo, o conteúdo anterior é guardado. Partes iguais entre versões não ocupam espaço de novo.")}
       </p>
       <dl className="facts">
-        <dt>Guardadas</dt>
+        <dt>{t("Guardadas")}</dt>
         <dd>
-          {repo.versions} versão(ões), {human(repo.versionBytes)}
+          {t("{n} versão(ões), {size}", { n: repo.versions, size: human(repo.versionBytes) })}
         </dd>
       </dl>
       <div className="row">
         <label className="grow">
-          Versões por arquivo (0 desliga)
+          {t("Versões por arquivo (0 desliga)")}
           <input inputMode="numeric" value={keep} onChange={(e) => setKeep(e.target.value.trim())} />
         </label>
         <label className="grow">
-          Apagar após (dias, 0 = nunca)
+          {t("Apagar após (dias, 0 = nunca)")}
           <input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value.trim())} />
         </label>
       </div>
       <button disabled={!dirty || saving} onClick={save}>
-        {saving ? <Spinner /> : "Salvar retenção"}
+        {saving ? <Spinner /> : t("Salvar retenção")}
       </button>
     </section>
   );
@@ -299,7 +316,7 @@ function StartupPanel({ status }: { status: Status }) {
             : null,
       });
       setPassphrase("");
-      toast("success", "Preferências de inicialização salvas.");
+      toast("success", t("Preferências de inicialização salvas."));
       await load();
     } catch (e) {
       toast("error", errorMessage(e));
@@ -310,47 +327,48 @@ function StartupPanel({ status }: { status: Status }) {
   if (!saved) return null;
   return (
     <section className="panel">
-      <h3>Inicialização e bandeja</h3>
+      <h3>{t("Inicialização e bandeja")}</h3>
       <label className="check">
         <input type="checkbox" checked={trayOnClose} onChange={(e) => setTrayOnClose(e.target.checked)} />
-        Fechar a janela deixa o InfinityFS na bandeja (a unidade continua montada)
+        {t("Fechar a janela deixa o InfinityFS na bandeja (a unidade continua montada)")}
       </label>
       <label className="check">
         <input type="checkbox" checked={autostart} onChange={(e) => setAutostart(e.target.checked)} />
-        Iniciar com o sistema, só na bandeja
+        {t("Iniciar com o sistema, só na bandeja")}
       </label>
       <label className="check">
         <input type="checkbox" checked={autoOpen} onChange={(e) => setAutoOpen(e.target.checked)} />
-        Ao iniciar, abrir este repositório
+        {t("Ao iniciar, abrir este repositório")}
       </label>
       {otherRepo && !autoOpen && (
         <p className="muted small">
-          Hoje o repositório aberto ao iniciar é <strong>{otherRepo}</strong>.
+          {tx("Hoje o repositório aberto ao iniciar é {repo}.", { repo: <strong>{otherRepo}</strong> })}
         </p>
       )}
       {autoOpen && (
         <div className="indent">
           <label>
-            e montar em (vazio: só abrir)
+            {t("e montar em (vazio: só abrir)")}
             <input value={mountPoint} onChange={(e) => setMountPoint(e.target.value)} placeholder="T:" />
           </label>
           {repo.encrypted && (
             <label>
-              Senha do repositório {thisReady ? "(já guardada; preencha só para trocar)" : ""}
+              {t("Senha do repositório")} {thisReady ? t("(já guardada; preencha só para trocar)") : ""}
               <input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
             </label>
           )}
           {repo.encrypted && (
             <p className="muted small">
-              A senha fica no cofre do sistema (Gerenciador de Credenciais do Windows / Keychain do macOS), não em
-              arquivo. Quem usar esta conta do computador consegue abrir o repositório sem digitá-la.
+              {t(
+                "A senha fica no cofre do sistema (Gerenciador de Credenciais do Windows / Keychain do macOS), não em arquivo. Quem usar esta conta do computador consegue abrir o repositório sem digitá-la.",
+              )}
             </p>
           )}
         </div>
       )}
       <div className="row">
         <button className="primary" disabled={saving || (needsPassword && !passphrase)} onClick={save}>
-          {saving ? <Spinner /> : null} Salvar
+          {saving ? <Spinner /> : null} {t("Salvar")}
         </button>
       </div>
     </section>

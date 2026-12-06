@@ -18,9 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 /// Ícone na bandeja: clique abre a janela; o menu abre ou sai.
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Abrir o InfinityFS", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let menu = tray_menu(app, "Abrir o InfinityFS", "Sair")?;
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("InfinityFS")
         .menu(&menu)
@@ -39,6 +37,22 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
+    Ok(())
+}
+
+fn tray_menu(app: &AppHandle, open: &str, quit: &str) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &quit])
+}
+
+/// Textos do menu da bandeja no idioma escolhido na interface.
+#[tauri::command]
+fn set_tray_labels(app: AppHandle, open: String, quit: String) -> Result<(), String> {
+    let menu = tray_menu(&app, &open, &quit).map_err(|e| e.to_string())?;
+    if let Some(tray) = app.tray_by_id("main") {
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -105,6 +119,7 @@ fn main() {
             startup::startup_settings,
             startup::set_startup,
             startup::take_notice,
+            set_tray_labels,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

@@ -2,6 +2,7 @@
 // mudança de destino.
 
 import { S3Spec, WebDavSpec } from "./api";
+import { t } from "./i18n";
 
 export const emptyS3: S3Spec = {
   endpoint: "",
@@ -17,14 +18,14 @@ export const emptyWebDav: WebDavSpec = { url: "", username: "", password: "" };
 
 /** Problema que impede continuar, ou `null`. */
 export function s3Problem(s: S3Spec): string | null {
-  if (!s.bucket.trim()) return "Informe o nome do bucket.";
-  if (!s.accessKey.trim() || !s.secretKey) return "Informe a chave de acesso e a chave secreta.";
-  if (s.endpoint.trim() && !/^https?:\/\/\S+$/.test(s.endpoint.trim())) return "O endereço do serviço deve começar com https://.";
+  if (!s.bucket.trim()) return t("Informe o nome do bucket.");
+  if (!s.accessKey.trim() || !s.secretKey) return t("Informe a chave de acesso e a chave secreta.");
+  if (s.endpoint.trim() && !/^https?:\/\/\S+$/.test(s.endpoint.trim())) return t("O endereço do serviço deve começar com https://.");
   return null;
 }
 
 export function webDavProblem(w: WebDavSpec): string | null {
-  if (!/^https?:\/\/\S/.test(w.url.trim())) return "Informe a URL da pasta WebDAV (https://…).";
+  if (!/^https?:\/\/\S/.test(w.url.trim())) return t("Informe a URL da pasta WebDAV (https://…).");
   return null;
 }
 
@@ -52,7 +53,7 @@ export function S3Fields({ value, onChange, disabled }: { value: S3Spec; onChang
   return (
     <>
       <div className="row wrap">
-        <span className="muted small">Provedor:</span>
+        <span className="muted small">{t("Provedor:")}</span>
         {PRESETS.map((p) => (
           <button
             key={p.label}
@@ -60,38 +61,38 @@ export function S3Fields({ value, onChange, disabled }: { value: S3Spec; onChang
             disabled={disabled}
             onClick={() => set({ endpoint: p.endpoint, region: p.region, pathStyle: p.endpoint !== "" })}
           >
-            {p.label}
+            {t(p.label)}
           </button>
         ))}
       </div>
-      {preset && <p className="muted small">{preset.hint}</p>}
+      {preset && <p className="muted small">{t(preset.hint)}</p>}
       <div className="row">
         <label className="grow">
-          Endereço do serviço {value.endpoint ? "" : "(vazio = AWS)"}
+          {t("Endereço do serviço")} {value.endpoint ? "" : t("(vazio = AWS)")}
           <input disabled={disabled} value={value.endpoint} onChange={(e) => set({ endpoint: e.target.value })} />
         </label>
         <label style={{ width: 140 }}>
-          Região
+          {t("Região")}
           <input disabled={disabled} value={value.region} placeholder="us-east-1" onChange={(e) => set({ region: e.target.value })} />
         </label>
       </div>
       <div className="row">
         <label className="grow">
-          Bucket
+          {t("Bucket")}
           <input disabled={disabled} value={value.bucket} onChange={(e) => set({ bucket: e.target.value.trim() })} />
         </label>
         <label className="grow">
-          Pasta no bucket (opcional)
+          {t("Pasta no bucket (opcional)")}
           <input disabled={disabled} value={value.prefix} placeholder="infinityfs" onChange={(e) => set({ prefix: e.target.value })} />
         </label>
       </div>
       <div className="row">
         <label className="grow">
-          Chave de acesso (access key id)
+          {t("Chave de acesso (access key id)")}
           <input disabled={disabled} value={value.accessKey} autoComplete="off" onChange={(e) => set({ accessKey: e.target.value })} />
         </label>
         <label className="grow">
-          Chave secreta
+          {t("Chave secreta")}
           <input
             disabled={disabled}
             type="password"
@@ -104,12 +105,13 @@ export function S3Fields({ value, onChange, disabled }: { value: S3Spec; onChang
       {value.endpoint.trim() !== "" && (
         <label className="check">
           <input type="checkbox" disabled={disabled} checked={value.pathStyle} onChange={(e) => set({ pathStyle: e.target.checked })} />
-          Bucket no caminho da URL (servidor/bucket): necessário no MinIO e aceito pela maioria
+          {t("Bucket no caminho da URL (servidor/bucket): necessário no MinIO e aceito pela maioria")}
         </label>
       )}
       <p className="muted small">
-        Use uma chave restrita a esse bucket. Ela fica no índice local (como a sessão do Telegram) e não vai para o
-        backup do índice.
+        {t(
+          "Use uma chave restrita a esse bucket. Ela fica no índice local (como a sessão do Telegram) e não vai para o backup do índice.",
+        )}
       </p>
     </>
   );
@@ -128,21 +130,21 @@ export function WebDavFields({
   return (
     <>
       <label>
-        URL da pasta
+        {t("URL da pasta")}
         <input
           disabled={disabled}
           value={value.url}
-          placeholder="https://nuvem.exemplo.com/remote.php/dav/files/usuario/InfinityFS"
+          placeholder={t("https://nuvem.exemplo.com/remote.php/dav/files/usuario/InfinityFS")}
           onChange={(e) => set({ url: e.target.value })}
         />
       </label>
       <div className="row">
         <label className="grow">
-          Usuário
+          {t("Usuário")}
           <input disabled={disabled} value={value.username} autoComplete="off" onChange={(e) => set({ username: e.target.value })} />
         </label>
         <label className="grow">
-          Senha (de preferência uma senha de app)
+          {t("Senha (de preferência uma senha de app)")}
           <input
             disabled={disabled}
             type="password"
@@ -153,8 +155,9 @@ export function WebDavFields({
         </label>
       </div>
       <p className="muted small">
-        Nextcloud/ownCloud: Configurações → Segurança → crie uma senha de app; a URL aparece em Arquivos → Configurações
-        (WebDAV). A pasta é criada se não existir.
+        {t(
+          "Nextcloud/ownCloud: Configurações → Segurança → crie uma senha de app; a URL aparece em Arquivos → Configurações (WebDAV). A pasta é criada se não existir.",
+        )}
       </p>
     </>
   );

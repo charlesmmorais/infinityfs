@@ -1,6 +1,7 @@
 // Componentes básicos: diálogo modal, avisos (toasts) e barra de progresso.
 
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { t } from "./i18n";
 
 export function Modal(props: {
   title: string;
@@ -21,7 +22,7 @@ export function Modal(props: {
         <header>
           <h2>{props.title}</h2>
           {onClose && (
-            <button className="icon" onClick={onClose} aria-label="Fechar">
+            <button className="icon" onClick={onClose} aria-label={t("Fechar")}>
               ✕
             </button>
           )}
@@ -43,7 +44,7 @@ export function Progress({ value, total, indeterminate }: { value: number; total
 }
 
 export function Spinner() {
-  return <span className="spinner" aria-label="carregando" />;
+  return <span className="spinner" aria-label={t("carregando")} />;
 }
 
 // ---- avisos ------------------------------------------------------------------------

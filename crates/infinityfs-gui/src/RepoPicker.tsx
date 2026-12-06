@@ -8,6 +8,8 @@ import LoginDialog from "./LoginDialog";
 import MigrateDialog from "./MigrateDialog";
 import { Modal, Spinner, useToast } from "./ui";
 import logo from "./logo.svg";
+import { LanguageSelect } from "./LanguageSelect";
+import { t } from "./i18n";
 
 const EXTRA_KEY = "infinityfs.extraRepos";
 
@@ -42,7 +44,7 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
   }, [reload]);
 
   const addExisting = async () => {
-    const dir = await openDialog({ directory: true, title: "Pasta do repositório (contém index.db)" });
+    const dir = await openDialog({ directory: true, title: t("Pasta do repositório (contém index.db)") });
     if (typeof dir !== "string") return;
     const next = Array.from(new Set([...extra, dir]));
     localStorage.setItem(EXTRA_KEY, JSON.stringify(next));
@@ -65,7 +67,7 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
       if (code === "telegramLogin") {
         setUnlocking(null);
         setLogin({ repo: r });
-        toast("info", "Faça login no Telegram para abrir este repositório.");
+        toast("info", t("Faça login no Telegram para abrir este repositório."));
       } else if (code === "passphraseRequired") {
         setUnlocking(r);
       } else {
@@ -80,16 +82,18 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
         <img src={logo} alt="" width={56} height={56} />
         <div>
           <h1>InfinityFS</h1>
-          <p className="muted">Sistema de arquivos virtual, criptografado e independente de provedor</p>
+          <p className="muted">{t("Sistema de arquivos virtual, criptografado e independente de provedor")}</p>
         </div>
+        <span className="grow" />
+        <LanguageSelect />
       </div>
 
       <div className="row between">
-        <h2>Repositórios</h2>
+        <h2>{t("Repositórios")}</h2>
         <div className="row">
-          <button onClick={addExisting}>Adicionar existente…</button>
+          <button onClick={addExisting}>{t("Adicionar existente…")}</button>
           <button className="primary" onClick={() => setCreating(true)}>
-            Novo repositório
+            {t("Novo repositório")}
           </button>
         </div>
       </div>
@@ -98,8 +102,8 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
         <Spinner />
       ) : repos.length === 0 ? (
         <div className="empty">
-          <p>Nenhum repositório encontrado.</p>
-          <p className="muted">Crie um novo ou adicione a pasta de um repositório existente.</p>
+          <p>{t("Nenhum repositório encontrado.")}</p>
+          <p className="muted">{t("Crie um novo ou adicione a pasta de um repositório existente.")}</p>
         </div>
       ) : (
         <div className="cards">
@@ -115,36 +119,36 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
               {r.error ? (
                 <p className="error small">{r.error}</p>
               ) : !r.initialized ? (
-                <p className="warn small">Inicialização incompleta (init ou restore interrompido).</p>
+                <p className="warn small">{t("Inicialização incompleta (init ou restore interrompido).")}</p>
               ) : (
                 <dl className="facts">
-                  <dt>Arquivos</dt>
+                  <dt>{t("Arquivos")}</dt>
                   <dd>
                     {r.files} ({human(r.logicalBytes)})
                   </dd>
-                  <dt>No backend</dt>
+                  <dt>{t("No backend")}</dt>
                   <dd>{human(r.storedBytes)}</dd>
-                  <dt>{r.backend === "local" ? "Blocos" : "Destino"}</dt>
+                  <dt>{r.backend === "local" ? t("Blocos") : t("Destino")}</dt>
                   <dd className="ellipsis" title={r.location ?? ""}>
-                    {r.location ?? "não informado"}
+                    {r.location ?? t("não informado")}
                   </dd>
-                  <dt>Criptografia</dt>
-                  <dd>{r.encrypted ? "AES-256-GCM" : "desativada"}</dd>
-                  <dt>Backup do índice</dt>
+                  <dt>{t("Criptografia")}</dt>
+                  <dd>{r.encrypted ? "AES-256-GCM" : t("desativada")}</dd>
+                  <dt>{t("Backup do índice")}</dt>
                   <dd>{fmtTime(r.lastBackup)}</dd>
                 </dl>
               )}
               <div className="row end">
                 {extra.includes(r.path) && (
                   <button className="link" onClick={() => forget(r.path)}>
-                    Esquecer
+                    {t("Esquecer")}
                   </button>
                 )}
                 {r.backend === "telegram" && r.telegramLoggedIn === false && (
-                  <button onClick={() => setLogin({ repo: r })}>Login no Telegram</button>
+                  <button onClick={() => setLogin({ repo: r })}>{t("Login no Telegram")}</button>
                 )}
-                <button disabled={!r.initialized || !!r.error} onClick={() => setMigrating(r)} title="Mover os blocos para outro chat do Telegram ou outra pasta">
-                  Mudar destino…
+                <button disabled={!r.initialized || !!r.error} onClick={() => setMigrating(r)} title={t("Mover os blocos para outro chat do Telegram ou outra pasta")}>
+                  {t("Mudar destino…")}
                 </button>
                 <button
                   className="primary"
@@ -153,7 +157,7 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
                     r.encrypted ? setUnlocking(r) : openRepo(r, null).catch((e) => toast("error", errorMessage(e)))
                   }
                 >
-                  Abrir
+                  {t("Abrir")}
                 </button>
               </div>
             </div>
@@ -169,7 +173,7 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
             setCreating(false);
             reload();
             if (r.backend === "telegram") setLogin({ repo: r });
-            else toast("success", `Repositório ${r.name} criado.`);
+            else toast("success", t("Repositório {name} criado.", { name: r.name }));
           }}
         />
       )}
@@ -208,7 +212,7 @@ function UnlockDialog(props: { repo: RepoInfo; onCancel: () => void; onSubmit: (
     try {
       await props.onSubmit(pass);
     } catch (e) {
-      setError(errorCode(e) === "wrongPassphrase" ? "Senha incorreta." : errorMessage(e));
+      setError(errorCode(e) === "wrongPassphrase" ? t("Senha incorreta.") : errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -216,15 +220,15 @@ function UnlockDialog(props: { repo: RepoInfo; onCancel: () => void; onSubmit: (
 
   return (
     <Modal
-      title={`Abrir ${props.repo.name}`}
+      title={t("Abrir {name}", { name: props.repo.name })}
       onClose={busy ? undefined : props.onCancel}
       footer={
         <>
           <button onClick={props.onCancel} disabled={busy}>
-            Cancelar
+            {t("Cancelar")}
           </button>
           <button className="primary" onClick={submit} disabled={busy || !pass}>
-            {busy ? <Spinner /> : "Abrir"}
+            {busy ? <Spinner /> : t("Abrir")}
           </button>
         </>
       }
@@ -236,11 +240,11 @@ function UnlockDialog(props: { repo: RepoInfo; onCancel: () => void; onSubmit: (
         }}
       >
         <label>
-          Senha do repositório
+          {t("Senha do repositório")}
           <input type="password" autoFocus value={pass} onChange={(e) => setPass(e.target.value)} />
         </label>
         {error && <p className="error">{error}</p>}
-        {busy && <p className="muted small">Conectando ao backend e derivando a chave…</p>}
+        {busy && <p className="muted small">{t("Conectando ao backend e derivando a chave…")}</p>}
       </form>
     </Modal>
   );
