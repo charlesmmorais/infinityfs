@@ -807,3 +807,8 @@ table.files td.actions button + button {
 .indent {
   margin-left: 26px;
 }
+
+.chat-list input.inline-name {
+  width: 180px;
+  padding: 4px 8px;
+}

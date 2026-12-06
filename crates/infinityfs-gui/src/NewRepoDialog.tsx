@@ -13,7 +13,12 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
   const [webdav, setWebdav] = useState(emptyWebDav);
   const [blocksPath, setBlocksPath] = useState("");
   const [apiId, setApiId] = useState("");
-  const [target, setTarget] = useState("me");
+  // Destino no Telegram: canal privado novo (padrão), Mensagens Salvas ou outro chat.
+  const [destKind, setDestKind] = useState<"new" | "me" | "other">("new");
+  const [channelName, setChannelName] = useState("InfinityFS");
+  const [otherTarget, setOtherTarget] = useState("");
+  const target =
+    destKind === "new" ? `new:${channelName.trim() || "InfinityFS"}` : destKind === "me" ? "me" : otherTarget.trim();
   const [encrypt, setEncrypt] = useState(true);
   const [pass, setPass] = useState("");
   const [pass2, setPass2] = useState("");
@@ -24,6 +29,9 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
     if (!name.trim()) return "Dê um nome ao repositório.";
     if (backend === "local" && !blocksPath) return "Escolha a pasta onde os blocos serão guardados.";
     if (backend === "telegram" && !/^\d+$/.test(apiId)) return "Informe o api_id (número) obtido em my.telegram.org.";
+    if (backend === "telegram" && destKind === "new" && !channelName.trim()) return "Dê um nome ao canal.";
+    if (backend === "telegram" && destKind === "other" && !otherTarget.trim())
+      return "Informe o @nome ou o id do canal ou grupo.";
     if (backend === "s3") {
       const p = s3Problem(s3);
       if (p) return p;
@@ -119,19 +127,38 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
         )}
         {backend === "telegram" && (
           <>
+            <label>
+              api_id
+              <input inputMode="numeric" value={apiId} onChange={(e) => setApiId(e.target.value.trim())} />
+            </label>
             <div className="row">
               <label className="grow">
-                api_id
-                <input inputMode="numeric" value={apiId} onChange={(e) => setApiId(e.target.value.trim())} />
+                Onde guardar os blocos
+                <select value={destKind} onChange={(e) => setDestKind(e.target.value as typeof destKind)}>
+                  <option value="new">Canal privado novo</option>
+                  <option value="me">Mensagens Salvas</option>
+                  <option value="other">Canal ou grupo que já existe</option>
+                </select>
               </label>
-              <label className="grow">
-                Destino
-                <input value={target} onChange={(e) => setTarget(e.target.value)} />
-              </label>
+              {destKind === "new" && (
+                <label className="grow">
+                  Nome do canal
+                  <input value={channelName} maxLength={128} onChange={(e) => setChannelName(e.target.value)} />
+                </label>
+              )}
+              {destKind === "other" && (
+                <label className="grow">
+                  @nome ou id (-100…)
+                  <input value={otherTarget} onChange={(e) => setOtherTarget(e.target.value)} />
+                </label>
+              )}
             </div>
             <p className="muted small">
-              Obtenha o api_id e o api_hash em my.telegram.org → API development tools. Destino "me" = Mensagens
-              Salvas; ou um canal privado ("@canal"). O login é feito logo depois de criar.
+              Obtenha o api_id e o api_hash em my.telegram.org → API development tools. O login é feito logo depois de
+              criar
+              {destKind === "new"
+                ? "; o canal privado (só você como membro, sem link público) é criado na sua conta no primeiro uso."
+                : "."}
             </p>
           </>
         )}

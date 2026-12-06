@@ -42,13 +42,26 @@ pub enum Target {
     /// Canal ou grupo (inclusive privado) pelo id no formato da Bot API
     /// (canais e supergrupos começam com `-100`).
     Chat(i64),
+    /// Canal privado a criar, com este nome, no primeiro uso após o login
+    /// (depois disso o destino passa a ser o id dele).
+    New(String),
 }
 
+/// Nome do canal criado por `new` sem nome.
+pub const DEFAULT_CHANNEL_NAME: &str = "InfinityFS";
+
 impl Target {
-    /// `me` (Mensagens Salvas), `@nome`/`nome`, ou um id numérico (`-100…`,
-    /// opcionalmente com o prefixo `id:`).
+    /// `me` (Mensagens Salvas), `@nome`/`nome`, um id numérico (`-100…`,
+    /// opcionalmente com o prefixo `id:`) ou `new`/`new:Nome` (canal privado
+    /// novo; sem nome, "InfinityFS").
     pub fn parse(s: &str) -> Self {
         let s = s.trim();
+        if s.eq_ignore_ascii_case("new") {
+            return Target::New(DEFAULT_CHANNEL_NAME.into());
+        }
+        if let Some(name) = s.get(..4).filter(|p| p.eq_ignore_ascii_case("new:")).map(|_| s[4..].trim()) {
+            return Target::New(if name.is_empty() { DEFAULT_CHANNEL_NAME } else { name }.chars().take(128).collect());
+        }
         let id = s.strip_prefix("id:").unwrap_or(s);
         if let Ok(id) = id.parse::<i64>() {
             return Target::Chat(id);
@@ -64,6 +77,7 @@ impl Target {
             Target::SavedMessages => "me".into(),
             Target::Username(u) => format!("@{u}"),
             Target::Chat(id) => id.to_string(),
+            Target::New(name) => format!("new:{name}"),
         }
     }
 }
@@ -243,10 +257,51 @@ impl TelegramBackend {
     }
 
     /// Resolve o chat de destino. Precisa ser chamado (uma vez) após o login.
+    /// Com destino `new`, cria o canal agora: depois disso [`target`](Self::target)
+    /// passa a ser o id dele, que quem chama deve gravar na configuração.
     pub async fn resolve_target(&mut self) -> Result<()> {
+        if let Target::New(name) = &self.target {
+            self.target = Target::Chat(self.create_channel(name).await?);
+        }
         let target = self.target.clone();
         self.peer = Some(self.resolve(&target).await?);
         Ok(())
+    }
+
+    /// Cria um canal privado (sem nome público, só com a própria conta) e
+    /// devolve o id dele no formato da Bot API (`-100…`).
+    pub async fn create_channel(&self, title: &str) -> Result<i64> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(backend_err("o nome do canal não pode ficar vazio"));
+        }
+        let updates = self
+            .client
+            .invoke(&tl::functions::channels::CreateChannel {
+                broadcast: true,
+                megagroup: false,
+                for_import: false,
+                forum: false,
+                title: title.chars().take(128).collect(),
+                about: "Blocos cifrados do InfinityFS. Não apague as mensagens deste canal.".into(),
+                geo_point: None,
+                address: None,
+                ttl_period: None,
+            })
+            .await
+            .map_err(backend_err)?;
+        let chats = match updates {
+            tl::enums::Updates::Updates(u) => u.chats,
+            tl::enums::Updates::Combined(u) => u.chats,
+            _ => Vec::new(),
+        };
+        chats
+            .into_iter()
+            .find_map(|c| match c {
+                tl::enums::Chat::Channel(c) => Some(-1_000_000_000_000 - c.id),
+                _ => None,
+            })
+            .ok_or_else(|| backend_err("o Telegram não devolveu o canal criado"))
     }
 
     async fn resolve(&self, target: &Target) -> Result<PeerRef> {
@@ -273,6 +328,9 @@ impl TelegramBackend {
                     .await
                     .map_err(backend_err)?
                     .ok_or_else(|| backend_err(format!("sem acesso ao chat @{name}")))?
+            }
+            Target::New(name) => {
+                return Err(backend_err(format!("o canal \"{name}\" ainda não foi criado (use create_channel)")));
             }
             // Chats privados não têm nome público: procura entre as conversas da conta.
             Target::Chat(id) => {
@@ -448,7 +506,11 @@ mod tests {
         assert_eq!(Target::parse("canal"), Target::Username("canal".into()));
         assert_eq!(Target::parse("-1001234567890"), Target::Chat(-1001234567890));
         assert_eq!(Target::parse("id:-1001234567890"), Target::Chat(-1001234567890));
-        for t in ["me", "@canal", "-1001234567890"] {
+        assert_eq!(Target::parse("new"), Target::New("InfinityFS".into()));
+        assert_eq!(Target::parse("NEW:"), Target::New("InfinityFS".into()));
+        assert_eq!(Target::parse("new: Fotos da família "), Target::New("Fotos da família".into()));
+        assert_eq!(Target::parse("newsletter"), Target::Username("newsletter".into()));
+        for t in ["me", "@canal", "-1001234567890", "new:Fotos"] {
             assert_eq!(Target::parse(&Target::parse(t).as_config()), Target::parse(t));
         }
     }

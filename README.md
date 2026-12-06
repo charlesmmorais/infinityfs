@@ -180,7 +180,7 @@ infinityfs info
 ```powershell
 $env:TG_API_ID = "123456"
 $env:TG_API_HASH = "abcdef..."
-infinityfs init --backend telegram --target me      # ou --target @meu_canal_privado
+infinityfs init --backend telegram --target new     # cria o canal privado "InfinityFS"
 infinityfs login                                    # QR Code no terminal; ou --phone +5561999999999
 infinityfs put .\Projetos --dest /projetos
 ```
@@ -190,12 +190,15 @@ Conectar dispositivo e aponte a câmera (o código se renova sozinho). Sem câme
 `login --phone +55…` para entrar pelo código enviado ao app. A verificação em duas etapas é pedida
 nos dois casos.
 
-`--target me` usa as *Mensagens Salvas*. Para manter os blocos fora do seu chat pessoal, use um
-**canal privado** (crie-o no app do Telegram, só com você como membro):
+`--target new` cria na sua conta um **canal privado** chamado "InfinityFS" (só você como membro,
+sem link público), no primeiro uso depois do login; `--target "new:Fotos da família"` escolhe outro
+nome. O id do canal criado fica gravado no repositório, então ele é criado uma vez só. Outros destinos:
+`--target me` (*Mensagens Salvas*), `--target @canal` ou o id de um canal/grupo que já existe:
 
 ```powershell
 infinityfs telegram-chats                          # lista seus canais e grupos, com o id de cada um
 infinityfs migrate --backend telegram --target=-1001234567890
+infinityfs migrate --backend telegram --target new # move para um canal privado novo
 ```
 
 Canais públicos (`@nome`) também funcionam, mas qualquer pessoa que achar o nome vê e baixa os

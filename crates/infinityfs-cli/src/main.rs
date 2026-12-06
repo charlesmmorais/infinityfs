@@ -55,8 +55,9 @@ struct BackendArgs {
     /// [telegram] api_id obtido em https://my.telegram.org.
     #[arg(long, env = "TG_API_ID")]
     api_id: Option<i32>,
-    /// [telegram] Destino: "me" (Mensagens Salvas), "@canal" ou o id de um canal
-    /// privado (veja `telegram-chats`).
+    /// [telegram] Destino: "me" (Mensagens Salvas), "@canal", o id de um canal
+    /// privado (veja `telegram-chats`) ou "new" / "new:Nome" para criar um canal
+    /// privado novo (sem nome, "InfinityFS").
     #[arg(long, allow_hyphen_values = true)]
     target: Option<String>,
     /// [s3] Nome do bucket.
@@ -347,6 +348,9 @@ async fn run(cli: Cli) -> Result<()> {
                 chunk_mib
             );
             if engine.backend_name() == "telegram" {
+                if let Some(loc) = infinityfs_app::summarize(&repo)?.location.filter(|l| l.starts_with("canal novo")) {
+                    println!("Destino: {loc}.");
+                }
                 println!("Próximo passo: {} login", cmd(&repo));
             }
         }

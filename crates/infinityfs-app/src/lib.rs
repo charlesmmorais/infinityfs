@@ -129,7 +129,10 @@ impl BackendConfig {
     pub fn location(&self) -> String {
         match self {
             BackendConfig::Local { path } => path.display().to_string(),
-            BackendConfig::Telegram { target, .. } => target.clone(),
+            BackendConfig::Telegram { target, .. } => match new_channel_name(target) {
+                Some(name) => format!("canal novo “{name}” (criado no primeiro uso)"),
+                None => target.clone(),
+            },
             BackendConfig::S3(s) => s.location(),
             BackendConfig::WebDav(w) => w.url.clone(),
         }
@@ -297,6 +300,13 @@ pub async fn build_backend(repo: &Path, cfg: &BackendConfig, connect: bool) -> R
                     return Err(TelegramNotAuthorized.into());
                 }
                 tg.resolve_target().await?;
+                // Destino `new`: o canal acabou de ser criado; grava o id para
+                // não criar outro na próxima vez.
+                let resolved = tg.target().as_config();
+                if &resolved != target {
+                    let cfg = BackendConfig::Telegram { api_id: *api_id, target: resolved };
+                    write_backend_config(&open_meta(repo)?, &cfg)?;
+                }
             }
             Box::new(tg)
         }
@@ -354,6 +364,27 @@ pub fn qr_text(url: &str) -> Result<String> {
     use qrcode::render::unicode::Dense1x2;
     let code = qrcode::QrCode::new(url.as_bytes())?;
     Ok(code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).quiet_zone(true).build())
+}
+
+/// Nome do canal a criar, se o destino do Telegram for `new`/`new:Nome`.
+fn new_channel_name(target: &str) -> Option<String> {
+    #[cfg(feature = "telegram")]
+    if let infinityfs_backends::TelegramTarget::New(name) = infinityfs_backends::TelegramTarget::parse(target) {
+        return Some(name);
+    }
+    let _ = target;
+    None
+}
+
+/// Cria um canal privado com a sessão do repositório (que precisa estar
+/// logada) e devolve o id dele (`-100…`), para usar como destino.
+#[cfg(feature = "telegram")]
+pub async fn create_telegram_channel(repo: &Path, api_id: Option<i32>, name: &str) -> Result<i64> {
+    let tg = telegram_for(repo, api_id).await?;
+    if !tg.is_authorized().await? {
+        return Err(TelegramNotAuthorized.into());
+    }
+    Ok(tg.create_channel(name).await?)
 }
 
 /// Conecta ao Telegram com a sessão do repositório (sem exigir login).
