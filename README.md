@@ -1,70 +1,190 @@
 # InfinityFS
 
-Sistema de arquivos virtual, **criptografado** e **independente de provedor**, escrito em Rust.
-Os blocos podem ficar numa pasta/HD externo, no **Telegram**, em qualquer **S3** (AWS, Backblaze B2,
-Cloudflare R2, Wasabi, MinIO…) ou num servidor **WebDAV** (Nextcloud, ownCloud, NAS…), e mudar de
-um para outro quando quiser.
+[![CI](https://github.com/charlesmmorais/infinityfs/actions/workflows/ci.yml/badge.svg)](https://github.com/charlesmmorais/infinityfs/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/charlesmmorais/infinityfs)](https://github.com/charlesmmorais/infinityfs/releases)
+[![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue)](LICENSE)
+![Windows | Linux | macOS](https://img.shields.io/badge/plataformas-Windows%20%7C%20Linux%20%7C%20macOS-555)
 
-> **Status: v1.1.** **Quatro backends** (local, Telegram, S3, WebDAV) com migração entre eles,
-> **versionamento** (versões anteriores e lixeira), **sincronização de pastas** nos dois sentidos,
-> **interface gráfica** (Tauri + React) com navegador de arquivos e monitor de transferências,
-> linha de comando completa para **Windows, Linux e macOS**, montagem como unidade do Windows via
-> [WinFsp](https://winfsp.dev) ou como pasta no **Linux via FUSE** (e no **macOS via macFUSE**),
-> **pacotes prontos** para os três sistemas nas releases, **backup cifrado do índice no backend** (com o backend e a
-> senha você reconstrói tudo) e **cache em disco + pré-busca**. Novo na 1.1: **login no Telegram
-> por QR Code**, **canal privado criado automaticamente**, ícone na **bandeja** e **início com o
-> sistema** já montando a unidade.
+Sistema de arquivos virtual, **criptografado** e **independente de provedor**, escrito em Rust.
+Seus arquivos viram blocos cifrados que podem ficar numa pasta ou HD externo, no **Telegram**, em
+qualquer **S3** (AWS, Backblaze B2, Cloudflare R2, Wasabi, MinIO…) ou num servidor **WebDAV**
+(Nextcloud, ownCloud, NAS…), e você muda de um para outro quando quiser. O repositório aparece como
+uma **unidade no Windows** ou uma **pasta no Linux e no macOS**, ou é usado pela interface gráfica e
+pela linha de comando.
+
+## Recursos
+
+- **Criptografia de ponta a ponta**: AES-256-GCM com chave derivada da senha (scrypt). O provedor
+  só vê blocos opacos com nomes aleatórios.
+- **Quatro backends**, com **migração** entre eles sem decifrar nada: pasta local/HD externo,
+  Telegram (canal privado criado automaticamente), S3 e WebDAV.
+- **Deduplicação e compressão**: blocos repetidos são enviados uma vez só; zstd antes de cifrar.
+- **Unidade virtual**: WinFsp no Windows, FUSE no Linux, macFUSE no macOS. Gravação local imediata e
+  envio em segundo plano, retomado se o programa cair.
+- **Leitura sob demanda** com cache em memória, cache em disco (cifrado) e pré-busca para vídeo.
+- **Versionamento e lixeira**: arquivos substituídos ou apagados continuam recuperáveis.
+- **Sincronização de pastas** nos dois sentidos, com tratamento de conflitos.
+- **Recuperação de desastre**: o índice também vai cifrado para o backend; com o backend e a senha
+  você reconstrói tudo em outro computador.
+- **Interface gráfica** (Tauri + React) com navegador de arquivos, monitor de transferências,
+  bandeja do sistema e início automático; **CLI** completa.
+- **Pacotes prontos** para Windows, Linux e macOS (Intel e Apple Silicon).
+
+## Início rápido
+
+**Interface gráfica**: baixe o pacote do seu sistema nas
+[releases](https://github.com/charlesmmorais/infinityfs/releases) (veja [Instalando](#instalando)),
+abra o **InfinityFS**, clique em **Novo repositório**, escolha onde guardar os blocos e defina a
+senha. Depois é só arrastar arquivos para a janela ou clicar em **Montar**.
+
+**Linha de comando**:
+
+```bash
+infinityfs init --backend local --path /mnt/hd-externo/blocos   # cria o repositório (pede a senha)
+infinityfs put ~/Documentos --dest /docs                        # envia uma pasta
+infinityfs ls /docs                                             # lista
+infinityfs get /docs/Documentos ~/Restaurado                    # baixa
+infinityfs mount ~/InfinityFS                                   # monta como pasta (T: no Windows)
+```
 
 ## Por que não usar só um "HD ilimitado no Telegram"?
 
-- **Seus dados são cifrados antes de sair do computador** (AES-256-GCM, chave derivada da sua senha com scrypt).
-  Nem o provedor nem quem invadir a conta consegue ler o conteúdo, e os nomes dos blocos são HMACs,
-  então também não dá para descobrir se você guarda um arquivo conhecido.
-- **Integridade verificada**: cada bloco é autenticado e conferido por SHA-256; trocar ou corromper um bloco é detectado.
-- **Provedor plugável**: o motor só conhece o trait `StorageBackend`. Se o Telegram mudar as regras, troca-se o backend:
-  `migrate` copia tudo para um bucket S3, uma pasta WebDAV ou um HD, sem decifrar nada.
-- **Nada se perde por engano**: arquivos substituídos ou apagados viram versões anteriores, recuperáveis.
+- **Seus dados são cifrados antes de sair do computador.** Nem o provedor nem quem invadir a conta
+  consegue ler o conteúdo, e os nomes dos blocos são HMACs, então também não dá para descobrir se
+  você guarda um arquivo conhecido.
+- **Integridade verificada**: cada bloco é autenticado (GCM) e conferido por SHA-256; trocar ou
+  corromper um bloco é detectado.
+- **Provedor plugável**: o motor só conhece o trait `StorageBackend`. Se o Telegram mudar as regras,
+  `migrate` copia tudo para um bucket S3, uma pasta WebDAV ou um HD.
+- **Nada se perde por engano**: arquivos substituídos ou apagados viram versões anteriores.
 - **Código aberto**: nada de executável de terceiros com acesso à sua conta.
 
-## Como funciona
+## Arquitetura
 
+### Visão geral
+
+```mermaid
+flowchart TB
+    subgraph Interfaces
+        GUI["infinityfs-gui<br/>Tauri + React"]
+        CLI["infinityfs-cli<br/>binário infinityfs"]
+    end
+    APP["infinityfs-app<br/>repositórios, montagem, backup periódico,<br/>migração, sincronização"]
+    VFS["infinityfs-vfs<br/>Vfs portátil + adaptadores"]
+    CORE["infinityfs-core<br/>motor: codec, chaves, índice SQLite,<br/>caches, versões, backup do índice"]
+    BACK["infinityfs-backends<br/>trait StorageBackend"]
+    OS["WinFsp · FUSE · macFUSE"]
+    STORE[("Pasta/HD · Telegram · S3 · WebDAV")]
+
+    GUI --> APP
+    CLI --> APP
+    APP --> VFS
+    APP --> CORE
+    APP --> BACK
+    VFS --> CORE
+    VFS --> OS
+    CORE -->|blocos cifrados| BACK
+    BACK --> STORE
 ```
-arquivo ──► blocos de N MiB ──► SHA-256 (deduplicação) ──► zstd ──► AES-256-GCM ──► backend
-                                     │                                                (disco, Telegram, S3, WebDAV)
-                                     └──► índice SQLite local (pastas, arquivos → blocos)
+
+| Crate | Responsabilidade |
+| --- | --- |
+| `infinityfs-core` | Motor: codec (zstd + AES-GCM), chaves (scrypt), índice SQLite com pastas, deduplicação, caches em memória e em disco, versões, verificação, GC, backup do índice, trava do repositório |
+| `infinityfs-backends` | `LocalBackend` (pasta/HD/NAS), `TelegramBackend` (MTProto via [grammers]), `S3Backend` (assinatura SigV4 própria) e `WebDavBackend` (reqwest + rustls) |
+| `infinityfs-vfs` | Camada portátil `Vfs` (caminhos, leitura aleatória, escrita com arquivo de preparo, fila de envio), testável sem sistema operacional, e os adaptadores `winfsp_fs` (Windows) e `fuse_fs` (Linux e macOS) |
+| `infinityfs-app` | Lógica compartilhada pela CLI e pela interface: criar/abrir repositórios, escolher backend, cache, montagem, backup periódico, migração e sincronização |
+| `infinityfs-cli` | Binário `infinityfs` (clap) |
+| `infinityfs-gui` | Interface gráfica: backend Tauri em `src-tauri/` (comandos que chamam o `infinityfs-app`), frontend React + TypeScript em `src/` |
+| `infinityfs-macfuse` | Ponte para o `fuser` com a libfuse do macFUSE (só com a feature `macfuse` no macOS) |
+
+### Caminho dos dados
+
+```mermaid
+flowchart LR
+    F["arquivo"] --> C["blocos de 32 MiB<br/>(configurável)"]
+    C --> H["SHA-256"]
+    H -->|já existe no índice| D["só referencia<br/>(deduplicação)"]
+    H -->|novo| Z["zstd"] --> E["AES-256-GCM"] --> B[("backend")]
+    H --> I[("índice SQLite<br/>arquivo → blocos")]
 ```
 
-Formato de cada bloco no backend: `"IFS1" | flags | nonce(12) | ciphertext+tag`. O AAD do GCM é o
-identificador remoto do bloco.
+Cada bloco no backend tem o formato `"IFS1" | flags | nonce(12) | ciphertext+tag`. O nome remoto é
+`HMAC-SHA256(subchave, SHA-256 do conteúdo)`, e esse nome é também o AAD do GCM: trocar um bloco
+por outro no provedor faz a decifragem falhar. No Telegram, cada bloco é um documento (até 2000 MiB)
+num chat; no S3 e no WebDAV, um objeto; no backend local, um arquivo.
 
-### Como a unidade virtual grava arquivos
+### Chaves e criptografia
 
-Blocos no backend são imutáveis e o envio é lento, então a unidade usa *write-back*:
+```mermaid
+flowchart LR
+    P["senha"] --> S["scrypt<br/>N=2^15, r=8, p=1<br/>sal de 16 bytes"]
+    S --> K["chave mestra<br/>256 bits"]
+    K --> A["AES-256-GCM<br/>conteúdo dos blocos<br/>e snapshots do índice"]
+    K --> M["HMAC-SHA256<br/>subchave dos nomes"]
+    K --> V["verificador<br/>detecta senha errada"]
+```
 
-1. Na primeira escrita, o arquivo é copiado para um **arquivo de preparo local** (`<repo>\staging`).
-   Leituras e escritas passam a usar essa cópia, com velocidade de disco local.
-2. Ao **fechar** o arquivo, a cópia vira um *snapshot* e entra na **fila de envio** (registrada no
-   SQLite). Ele já aparece no Explorer com o tamanho certo.
-3. Uma tarefa em segundo plano cifra e envia os blocos; só depois o snapshot é apagado.
-   Se o programa cair, a fila é **retomada** na próxima montagem.
+A chave mestra nunca é gravada: ela é derivada da senha a cada abertura e zerada da memória ao ser
+descartada. O verificador (um texto conhecido cifrado) permite recusar uma senha errada antes de
+tocar em qualquer bloco. Repositórios podem ser criados sem criptografia (para backups locais), e
+então os nomes são o próprio SHA-256.
+
+**O que cada parte vê:**
+
+| | Conteúdo | Nomes e pastas | Tamanhos | Sal e parâmetros |
+| --- | --- | --- | --- | --- |
+| Provedor (Telegram, S3, WebDAV…) | não | não | aproximados (blocos) | sim (cabeçalho do manifesto) |
+| Cache em disco (`<repo>/cache`) | não (blocos cifrados) | não | sim | não |
+| Índice local (`index.db`) e `staging/` | arquivos em edição | sim | sim | sim |
+
+### Índice
+
+O índice é um SQLite em `<repo>/index.db` com as tabelas `chunks` (blocos únicos, endereçados pelo
+SHA-256 do conteúdo, com a referência no backend), `files` e `file_chunks` (cada arquivo como uma
+sequência de blocos), `dirs` (pastas, inclusive vazias), `versions` e `version_chunks` (versões
+anteriores e arquivos apagados), `pending_uploads` (fila de envio da unidade virtual) e `meta`
+(backend, sal, verificador, tamanho de bloco, compressão). Caminhos são comparados **sem distinção
+de maiúsculas/minúsculas** em todos os sistemas.
+
+### Gravação pela unidade virtual (write-back)
+
+Blocos no backend são imutáveis e o envio é lento, então a unidade grava primeiro no disco local:
+
+```mermaid
+sequenceDiagram
+    participant P as Programa
+    participant V as Vfs
+    participant S as staging/ (local)
+    participant Q as fila de envio
+    participant B as backend
+    P->>V: abre e escreve
+    V->>S: copia o arquivo na 1ª escrita
+    P->>V: escritas e leituras (velocidade de disco)
+    P->>V: fecha
+    V->>S: vira snapshot
+    V->>Q: registra no SQLite (pending_uploads)
+    Note over P,V: o arquivo já aparece com o tamanho certo
+    Q->>B: cifra e envia os blocos em segundo plano
+    Q->>S: apaga o snapshot depois do envio
+```
+
+Se o programa cair, a fila é **retomada** na próxima abertura.
 
 ### Leitura: cache em dois níveis e pré-busca
 
-Leituras de arquivos remotos baixam só os blocos necessários:
-
+```mermaid
+flowchart LR
+    R["leitura"] --> M{"cache em memória<br/>blocos decifrados<br/>256 MiB"}
+    M -->|falta| D{"cache em disco<br/>blocos cifrados<br/>4 GiB, LRU"}
+    D -->|falta| B[("backend")]
 ```
-leitura ──► cache em memória (blocos decifrados, 256 MiB)
-              └─► cache em disco (<repo>/cache, blocos ainda cifrados, 4 GiB)
-                    └─► backend
-```
 
-- O **cache em disco** guarda os blocos exatamente como vieram do backend (**cifrados**), então
-  não deixa conteúdo em claro no disco. Sobrevive a reinícios e é limitado por LRU.
-  Uma cópia local corrompida é descartada e baixada de novo.
-- **Pré-busca**: quando um arquivo é lido em sequência (vídeo, cópia, `cat`), os próximos blocos
-  (2, por padrão) começam a ser baixados em paralelo enquanto o atual é consumido. Leituras
-  aleatórias (pular no vídeo) não disparam downloads extras.
-- Leituras simultâneas do mesmo bloco esperam **um único** download.
+- Leituras baixam só os blocos necessários; leituras simultâneas do mesmo bloco esperam **um único**
+  download.
+- O **cache em disco** guarda os blocos como vieram do backend (**cifrados**), sobrevive a
+  reinícios e descarta cópias corrompidas.
+- **Pré-busca**: em leitura sequencial (vídeo, cópia, `cat`), os próximos blocos (2, por padrão)
+  são baixados em paralelo. Saltos (pular no vídeo) não disparam downloads extras.
 
 ### Backup do índice e recuperação de desastre
 
@@ -74,24 +194,24 @@ Sem o índice, os blocos no backend são só ruído cifrado. Por isso o índice 
   **snapshot cifrado** do SQLite é enviado, dividido em partes como qualquer arquivo. Se nada mudou,
   nada é enviado.
 - Um único objeto nomeado, o **manifesto** (`ifsmanifest`), aponta para os **3 snapshots mais
-  recentes**. Ele começa com um cabeçalho em texto claro contendo só o necessário para derivar a
-  chave (sal do scrypt, verificador da senha, parâmetros); a lista de snapshots é cifrada.
-- `infinityfs restore` acha o manifesto, confere a senha, baixa o snapshot mais recente íntegro
+  recentes**. Ele começa com um cabeçalho em texto claro só com o necessário para derivar a chave
+  (sal, verificador, parâmetros); a lista de snapshots é cifrada.
+- `infinityfs restore` acha o manifesto, confere a senha, baixa o snapshot íntegro mais recente
   (ou o anterior, se ele estiver corrompido) e recria o `index.db`.
 
-O backend nunca vê nomes de arquivos: o snapshot é cifrado como qualquer outro dado.
+### Repositório no disco
 
-## Organização
-
-| Crate | Conteúdo |
-| --- | --- |
-| `infinityfs-core` | Motor: codec (zstd + AES-GCM), chaves (scrypt), índice SQLite com pastas, deduplicação, cache, verificação, GC, lock do repositório |
-| `infinityfs-backends` | `LocalBackend` (pasta/HD externo/NAS), `TelegramBackend` (MTProto via [grammers]), `S3Backend` (assinatura SigV4 própria) e `WebDavBackend` (HTTP via reqwest + rustls) |
-| `infinityfs-vfs` | Sistema de arquivos virtual: camada portátil (`Vfs`, testável sem WinFsp/FUSE) + adaptadores WinFsp (Windows) e FUSE (Linux; macOS com macFUSE) |
-| `infinityfs-app` | Lógica de aplicação compartilhada pela CLI e pela interface: criar/abrir repositórios, backend, cache, montagem, backup periódico, migração e sincronização |
-| `infinityfs-cli` | Binário `infinityfs` |
-| `infinityfs-macfuse` | Ponte para o `fuser` com a libfuse do macFUSE (só usada com a feature `macfuse` no macOS) |
-| `infinityfs-gui` | Interface gráfica (binário `infinityfs-gui`): backend Tauri em `src-tauri/`, frontend React + TypeScript em `src/` |
+```text
+<repo>/                      padrão: %APPDATA%\InfinityFS\default (Windows),
+│                            ~/.local/share/InfinityFS/default (Linux),
+│                            ~/Library/Application Support/InfinityFS/default (macOS)
+├── index.db                 índice SQLite
+├── staging/                 arquivos em edição e aguardando envio
+├── cache/                   cache em disco (blocos cifrados)
+├── sync/                    estado das sincronizações de pastas
+├── telegram.session         sessão do Telegram (só no backend Telegram)
+└── repo.lock                trava: um programa por vez
+```
 
 ## Instalando
 
@@ -103,99 +223,62 @@ As [releases](https://github.com/charlesmmorais/infinityfs/releases) trazem paco
 | Linux (x86_64) | `infinityfs_<versão>_amd64.deb` ou `InfinityFS_<versão>_x86_64.AppImage` | `infinityfs-cli_<versão>_linux_x86_64.tar.gz` |
 | macOS (Intel e Apple Silicon) | `InfinityFS_<versão>_macos_universal.dmg` | `infinityfs-cli_<versão>_macos_universal.tar.gz` |
 
+O arquivo `SHA256SUMS.txt` de cada release permite conferir os downloads.
+
 Para montar como unidade/pasta, instale também o [WinFsp](https://winfsp.dev/rel/) (Windows), o
 pacote `fuse3` (Linux) ou o [macFUSE](https://macfuse.github.io) (macOS). Sem eles todo o resto
-funciona; só a montagem fica indisponível. No macOS, veja também
-[como abrir o app não assinado](#instalando-no-macos-app-não-assinado).
+funciona; só a montagem fica indisponível.
 
-## Compilando
+### macOS: abrindo o app não assinado
 
-**Windows**. Requisitos: Rust 1.89+, Visual Studio Build Tools (C++) e **libclang**, usada para
-gerar as ligações com o WinFsp. O Build Tools já traz a libclang; basta apontar para ela:
+Os pacotes do macOS **não são assinados nem notarizados pela Apple** (isso exige uma conta paga de
+desenvolvedor), então o Gatekeeper bloqueia a primeira abertura. Para abrir:
 
-```powershell
-$env:LIBCLANG_PATH = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
-cargo build --release      # CLI e bibliotecas (a interface gráfica é compilada à parte, abaixo)
-```
-
-O binário fica em `target\release\infinityfs.exe`. Ele abre normalmente sem o WinFsp instalado
-(a DLL é carregada sob demanda); só o comando `mount` exige o WinFsp.
-
-**Linux**. Requisitos: Rust 1.89+, um compilador C (`build-essential`) e, para montar, o pacote
-`fuse3` (fornece o `fusermount3`; não é preciso a `libfuse-dev`):
+- arraste o **InfinityFS** para Aplicativos, clique com o **botão direito › Abrir** e confirme em
+  **Abrir**. No macOS 15 ou mais novo, se a opção não aparecer, tente abrir uma vez e depois use
+  **Ajustes do Sistema › Privacidade e Segurança › Abrir Mesmo Assim**; ou
+- remova a quarentena pelo Terminal:
 
 ```bash
-sudo apt install build-essential fuse3
-cargo build --release      # binário em target/release/infinityfs
-```
-
-**macOS** (11 Big Sur ou mais novo, Intel ou Apple Silicon). Requisitos: Rust 1.89+ e as
-ferramentas de linha de comando do Xcode (`xcode-select --install`):
-
-```bash
-cargo build --release                       # sem montagem; não precisa do macFUSE
-cargo build --release --features macfuse    # com montagem; exige o macFUSE para compilar
-```
-
-Sem a feature `macfuse` tudo funciona menos a montagem: CLI, interface gráfica, os quatro
-backends, sincronização, versões e lixeira. Veja [Pasta montada no macOS](#pasta-montada-no-macos-macfuse).
-
-Para compilar sem a unidade virtual (dispensa a libclang), sem o Telegram ou sem S3/WebDAV, escolha
-as *features* (`telegram`, `http`, `mount`):
-`cargo build --release -p infinityfs-cli --no-default-features --features telegram,http`.
-
-### Interface gráfica
-
-Requer também o [Node.js](https://nodejs.org) 20+ e, no Linux, as bibliotecas do WebView
-(`sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`). No Windows o
-WebView2 já vem com o sistema, e no macOS o WebKit também.
-
-```powershell
-cd crates\infinityfs-gui
-npm install
-npm run tauri build        # instalador em target\release\bundle\ (NSIS no Windows; .deb/AppImage no Linux)
-npm run tauri build -- --bundles dmg   # no macOS: .app e .dmg
-npm run tauri dev          # desenvolvimento, com recarga automática do frontend
+xattr -dr com.apple.quarantine /Applications/InfinityFS.app
+xattr -d com.apple.quarantine ./infinityfs      # a CLI, depois de extrair o .tar.gz
 ```
 
 ## Uso
 
 ### Interface gráfica
 
-Abra o **InfinityFS** (`infinityfs-gui`). A tela inicial lista os repositórios da pasta padrão
-(`%APPDATA%\InfinityFS\…`, `~/.local/share/InfinityFS/…` ou, no macOS,
-`~/Library/Application Support/InfinityFS/…`) e os que você adicionar com
-**Adicionar existente**. Por ela você:
+Abra o **InfinityFS**. A tela inicial lista os repositórios da pasta padrão e os que você adicionar
+com **Adicionar existente**. Por ela você:
 
-- **cria repositórios** (pasta local/HD externo, Telegram, S3 ou WebDAV, com ou sem criptografia) e faz o
-  **login no Telegram** (por **QR Code** ou telefone e código, com a senha de duas etapas) sem
-  usar o terminal. No Telegram, o padrão é guardar os blocos num **canal privado novo** ("InfinityFS"
-  ou o nome que você escolher), criado sozinho na sua conta;
+- **cria repositórios** (pasta local/HD externo, Telegram, S3 ou WebDAV, com ou sem criptografia) e
+  faz o **login no Telegram** (por **QR Code** ou telefone e código, com a senha de duas etapas) sem
+  usar o terminal. No Telegram, o padrão é guardar os blocos num **canal privado novo**
+  ("InfinityFS" ou o nome que você escolher), criado sozinho na sua conta;
 - **abre** um repositório com a senha e navega pelos arquivos: enviar arquivos e pastas (botões ou
-  **arrastando do Explorer**), baixar, criar pasta, renomear e apagar;
+  **arrastando** para a janela), baixar, criar pasta, renomear e apagar;
 - mostra as **versões** de um arquivo (duplo clique) para baixar ou restaurar uma delas, e recupera
   arquivos apagados na **lixeira**;
 - **sincroniza uma pasta** do computador com uma pasta do repositório (pode simular antes);
 - **monta** o repositório como unidade (escolhendo a letra) ou como pasta, com um clique;
-- acompanha o **monitor de transferências**: velocidade de envio/recebimento em tempo real
-  (gráfico dos últimos 90 s), envios e downloads em andamento com progresso e tempo restante, fila
-  de envio, deduplicação, acertos de cache e o registro de eventos;
+- acompanha o **monitor de transferências**: velocidade em tempo real (gráfico dos últimos 90 s),
+  envios e downloads com progresso e tempo restante, fila de envio, deduplicação, acertos de cache e
+  o registro de eventos;
 - fica na **bandeja do sistema**: fechar a janela não desmonta a unidade. Em **Manutenção ›
-  Inicialização e bandeja** dá para **iniciar com o sistema** e abrir e montar um repositório sozinho
-  (a senha fica no Gerenciador de Credenciais do Windows / Keychain do macOS, nunca em arquivo; no
-  Linux, no keyring do kernel, até reiniciar);
+  Inicialização e bandeja** dá para **iniciar com o sistema** e abrir e montar um repositório
+  sozinho (a senha fica no Gerenciador de Credenciais do Windows ou no Keychain do macOS, nunca em
+  arquivo; no Linux, no keyring do kernel, até reiniciar);
 - em **Manutenção**: verifica a integridade, ajusta a retenção de versões, libera espaço (GC),
   esvazia o cache em disco e envia o backup do índice.
 
 Ao sair (**Sair** no menu da bandeja, ou fechar a janela com a opção de bandeja desligada) com um
-repositório aberto, a interface desmonta a unidade, espera os envios
-pendentes (ou sai sem esperar: eles são retomados na próxima abertura) e envia o backup do
-índice. Um repositório só pode estar aberto em um programa por vez (interface, `mount` ou um
-comando que altere o índice).
+repositório aberto, a interface desmonta a unidade, espera os envios pendentes (ou sai sem esperar:
+eles são retomados na próxima abertura) e envia o backup do índice. Um repositório só pode estar
+aberto em um programa por vez (interface, `mount` ou um comando que altere o índice).
 
-### Linha de comando
+### Linha de comando: backends
 
-### Backend local (para testar ou fazer backup em HD externo)
+#### Pasta local ou HD externo
 
 ```powershell
 infinityfs init --backend local --path D:\InfinityBlocks
@@ -206,9 +289,9 @@ infinityfs verify
 infinityfs info
 ```
 
-### Backend Telegram
+#### Telegram
 
-1. Crie um `api_id` e `api_hash` em <https://my.telegram.org> → *API development tools*.
+1. Crie um `api_id` e `api_hash` em <https://my.telegram.org> › *API development tools*.
 2. Inicialize e faça login (uma vez):
 
 ```powershell
@@ -226,8 +309,9 @@ nos dois casos.
 
 `--target new` cria na sua conta um **canal privado** chamado "InfinityFS" (só você como membro,
 sem link público), no primeiro uso depois do login; `--target "new:Fotos da família"` escolhe outro
-nome. O id do canal criado fica gravado no repositório, então ele é criado uma vez só. Outros destinos:
-`--target me` (*Mensagens Salvas*), `--target @canal` ou o id de um canal/grupo que já existe:
+nome. O id do canal criado fica gravado no repositório, então ele é criado uma vez só. Outros
+destinos: `--target me` (*Mensagens Salvas*), `--target @canal` ou o id de um canal/grupo que já
+existe:
 
 ```powershell
 infinityfs telegram-chats                          # lista seus canais e grupos, com o id de cada um
@@ -236,10 +320,9 @@ infinityfs migrate --backend telegram --target new # move para um canal privado 
 ```
 
 Canais públicos (`@nome`) também funcionam, mas qualquer pessoa que achar o nome vê e baixa os
-blocos (cifrados). Num repositório novo, crie com `--target me`, faça o login e use `migrate` para
-o canal (instantâneo com o repositório vazio).
+blocos (cifrados).
 
-### Backend S3 (AWS, Backblaze B2, Cloudflare R2, Wasabi, MinIO…)
+#### S3 (AWS, Backblaze B2, Cloudflare R2, Wasabi, MinIO…)
 
 Crie um bucket e uma chave de acesso restrita a ele no painel do provedor:
 
@@ -256,14 +339,14 @@ infinityfs init --backend s3 --bucket meu-bucket --endpoint http://nas.local:900
 `--endpoint`, o bucket vai no caminho da URL (`servidor/bucket`), o que funciona em todos os
 compatíveis; `--virtual-hosted` usa `bucket.servidor`. Sem `--secret-key`, a chave é pedida.
 
-### Backend WebDAV (Nextcloud, ownCloud, Synology/QNAP, Koofr…)
+#### WebDAV (Nextcloud, ownCloud, Synology/QNAP, Koofr…)
 
 ```powershell
 infinityfs init --backend webdav --url https://nuvem.exemplo.com/remote.php/dav/files/ana/InfinityFS --user ana
 ```
 
 A senha é pedida (ou `INFINITYFS_WEBDAV_PASSWORD`); no Nextcloud prefira uma **senha de app**
-(Configurações → Segurança). A pasta e as subpastas são criadas se não existirem.
+(Configurações › Segurança). A pasta e as subpastas são criadas se não existirem.
 
 No S3 e no WebDAV, `init` (e `migrate`) grava, lê e apaga um objeto de teste antes de continuar,
 para falhar logo se a chave, a senha ou as permissões estiverem erradas. As credenciais ficam no
@@ -273,8 +356,8 @@ informe-as de novo.
 ### Versões e lixeira
 
 Quando um arquivo é **substituído** (por `put`, pela unidade montada, pela sincronização…) ou
-**apagado**, a versão anterior fica guardada. Como os blocos são endereçados pelo conteúdo, ela
-só custa os blocos que mudaram. Por padrão ficam as **10 versões** mais recentes de cada arquivo
+**apagado**, a versão anterior fica guardada. Como os blocos são endereçados pelo conteúdo, ela só
+custa os blocos que mudaram. Por padrão ficam as **10 versões** mais recentes de cada arquivo
 (`--keep 0` desliga), opcionalmente só as dos últimos *N* dias. Arquivos vazios e regravações com o
 mesmo conteúdo não geram versão. O histórico acompanha pastas renomeadas; o de um arquivo renomeado
 sozinho fica no caminho antigo (editores como o Word salvam renomeando o original).
@@ -298,7 +381,7 @@ infinityfs sync D:\Fotos /Fotos --mode push --delete            # espelho: o com
 infinityfs sync C:\Trabalho /Trabalho --every 300               # repete a cada 5 min até Ctrl+C
 ```
 
-A sincronização compara os dois lados com o estado da última execução (em `<repo>\sync\`):
+A sincronização compara os dois lados com o estado da última execução (em `<repo>/sync/`):
 
 - **`two-way`** (padrão): mudanças dos dois lados vão para o outro, inclusive exclusões. Se o mesmo
   arquivo mudou dos dois lados, nada se perde: a cópia local vira
@@ -326,38 +409,32 @@ infinityfs migrate --backend telegram --api-id 123456 --target=-100…  # pasta 
   ela continua de onde parou, e até lá o repositório segue funcionando no destino antigo.
 - No fim, um backup novo do índice é enviado ao novo destino (o `restore` passa a usar ele).
 - `--delete-old` apaga do destino antigo os blocos e os backups do índice depois que tudo deu certo.
-  Sem ele, os dados antigos ficam onde estavam.
 
-Na interface gráfica: botão **Mudar destino…** no cartão do repositório (com a lista dos seus
-canais para escolher).
+Na interface gráfica: botão **Mudar destino…** no cartão do repositório.
 
-### Unidade virtual no Windows
+### Montagem
+
+#### Windows (WinFsp)
 
 1. Instale o WinFsp: <https://winfsp.dev/rel/> (ou `winget install WinFsp.WinFsp`).
-2. Monte:
+2. Monte com `infinityfs mount T:` (ou pelo botão **Montar** da interface).
 
-```powershell
-infinityfs mount T:
-```
+A unidade aparece no Explorer com 1 PB de capacidade anunciada. Copie, abra, edite, renomeie e
+apague arquivos normalmente. **Ctrl+C** desmonta e espera os envios pendentes terminarem.
 
-A unidade `T:` aparece no Explorer com 1 PB de capacidade anunciada. Copie, abra, edite, renomeie
-e apague arquivos normalmente. **Ctrl+C** desmonta e espera os envios pendentes terminarem.
-
-### Pasta montada no Linux (FUSE)
+#### Linux (FUSE)
 
 ```bash
+sudo apt install fuse3
 mkdir -p ~/InfinityFS
 infinityfs mount ~/InfinityFS
 ```
 
 Funciona com qualquer programa (gerenciador de arquivos, `cp`, `rsync`, players de vídeo).
-**Ctrl+C** (ou `kill`/SIGTERM, útil com systemd) desmonta e espera os envios. Diferenças em relação
-a um sistema de arquivos Linux comum: nomes **não distinguem maiúsculas/minúsculas** (o índice é o
-mesmo do Windows), e permissões, dono, links e datas definidas com `touch` não são guardados: tudo
-aparece como do usuário que montou (`644`/`755`). Use `--allow-other` para dar acesso a outros
-usuários (exige `user_allow_other` em `/etc/fuse.conf`).
+**Ctrl+C** (ou `kill`/SIGTERM, útil com systemd) desmonta e espera os envios. `--allow-other` dá
+acesso a outros usuários (exige `user_allow_other` em `/etc/fuse.conf`).
 
-### Pasta montada no macOS (macFUSE)
+#### macOS (macFUSE)
 
 O macOS não tem FUSE nativo. A montagem usa o [macFUSE](https://macfuse.github.io), que é
 **opcional**: os pacotes das releases ligam a libfuse de forma fraca, então abrem normalmente sem o
@@ -370,48 +447,26 @@ macFUSE e só o **Montar** (ou `infinityfs mount`) pede para instalá-lo.
    *Segurança Reduzida* › *Permitir o gerenciamento de extensões de kernel pelo usuário*). Versões
    recentes do macFUSE no macOS 15.4+ também oferecem um modo sem extensão de kernel (FSKit); veja a
    documentação dele.
-3. Monte pela interface (**Montar**) ou pela CLI:
-
-```bash
-mkdir -p ~/InfinityFS
-infinityfs mount ~/InfinityFS
-```
-
-Compilando você mesmo, use `--features macfuse` (CLI) ou
-`npm run tauri build -- --bundles dmg --features macfuse` (interface). Para o binário também abrir
-sem o macFUSE, ligue a libfuse de forma fraca como a release faz:
-`RUSTFLAGS="-C link-arg=-Wl,-weak-lfuse"`.
+3. Monte pela interface (**Montar**) ou com `infinityfs mount ~/InfinityFS`.
 
 A pasta aparece no Finder como **InfinityFS**, sem os arquivos `._*` do Finder (`noappledouble`).
-Valem as mesmas diferenças do Linux (permissões e dono não são guardados; nomes sem distinção de
-maiúsculas, como no APFS padrão).
 
 **FUSE-T** ([fuse-t.org](https://www.fuse-t.org)) é uma alternativa sem extensão de kernel (usa um
 servidor NFS local) e compatível com a API da libfuse. O `fuser` procura a libfuse pelo `pkg-config`
 com o nome `fuse`, e o FUSE-T instala `fuse-t.pc`: seria preciso um `fuse.pc` apontando para a
 `libfuse-t` no `PKG_CONFIG_PATH`. **Não testado.**
 
-**Limitação:** na CI, a montagem no macOS só é compilada (com o macFUSE instalado): a extensão não
-pode ser aprovada num servidor de CI, então não há uma montagem de verdade como no Linux. A release
-confere que os pacotes abrem sem o macFUSE e que a montagem avisa que ele falta.
+#### Diferenças em relação a um disco comum
 
-### Instalando no macOS (app não assinado)
+- Nomes **não distinguem maiúsculas/minúsculas** em nenhum sistema (o índice é o mesmo).
+- Permissões (NTFS ou Unix), dono, links e datas definidas manualmente não são guardados: no Linux e
+  no macOS tudo aparece como do usuário que montou (`644`/`755`).
+- Editar um arquivo grande exige espaço livre local equivalente até ele ser enviado.
+- Enquanto a unidade está montada, o repositório fica travado para os comandos que alteram o índice
+  (`put`, `rm`, `mv`, `mkdir`, `gc`, `backup`, `restore`); `ls`, `get`, `info` e `verify` continuam
+  funcionando.
 
-O `.dmg` e a CLI do macOS das [releases](https://github.com/charlesmmorais/infinityfs/releases) **não são assinados nem notarizados pela
-Apple** (isso exige uma conta paga de desenvolvedor), então o Gatekeeper bloqueia a primeira
-abertura. Para abrir:
-
-- arraste o **InfinityFS** para Aplicativos, clique com o **botão direito › Abrir** e confirme em
-  **Abrir**. No macOS 15 ou mais novo, se a opção não aparecer, tente abrir uma vez e depois use
-  **Ajustes do Sistema › Privacidade e Segurança › Abrir Mesmo Assim**; ou
-- remova a quarentena pelo Terminal:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/InfinityFS.app
-xattr -d com.apple.quarantine ./infinityfs      # a CLI, depois de extrair o .tar.gz
-```
-
-### Opções de cache da montagem
+#### Opções de cache da montagem
 
 | Opção | Padrão | O que faz |
 | --- | --- | --- |
@@ -420,9 +475,6 @@ xattr -d com.apple.quarantine ./infinityfs      # a CLI, depois de extrair o .ta
 | `--readahead` | 2 | Blocos baixados adiantado em leitura sequencial (`0` desliga) |
 
 `infinityfs cache` mostra o uso do cache em disco; `infinityfs cache --clear` o esvazia.
-
-Enquanto a unidade está montada, o repositório fica travado para os comandos que alteram o índice
-(`put`, `rm`, `mv`, `mkdir`, `gc`, `backup`, `restore`); `ls`, `get`, `info` e `verify` continuam funcionando.
 
 ### Recuperando em outro computador
 
@@ -445,7 +497,7 @@ infinityfs restore
 Alterações feitas depois do último backup não estarão no índice restaurado (os blocos delas ficam
 órfãos no backend e o `gc` os remove). Rode `infinityfs verify` depois de restaurar.
 
-### Comandos
+### Referência de comandos
 
 | Comando | O que faz |
 | --- | --- |
@@ -465,17 +517,67 @@ Alterações feitas depois do último backup não estarão no índice restaurado
 | `gc` | Apaga do backend os blocos que nenhum arquivo nem versão usa mais |
 | `verify [prefixo]` | Baixa e confere todos os blocos |
 | `info` | Estatísticas e economia por deduplicação/compressão |
-| `mount [T: \| pasta] [opções de cache]` | Monta como unidade do Windows (WinFsp) ou pasta no Linux (FUSE) |
+| `mount [T: \| pasta] [opções de cache]` | Monta como unidade do Windows ou pasta no Linux/macOS |
 | `cache [--clear]` | Mostra ou esvazia o cache de blocos em disco |
 | `backup [--force]` | Envia o backup cifrado do índice (automático após alterações) |
 | `restore [--backend …] [--force]` | Reconstrói o índice a partir do backend |
 
-A opção global `--no-backup` desliga o backup automático num comando.
+A opção global `--no-backup` desliga o backup automático num comando; `--repo <pasta>` escolhe o
+repositório.
 
-Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPDATA%\InfinityFS\default`),
-`INFINITYFS_PASSPHRASE` (evita o prompt de senha; cuidado em máquinas compartilhadas),
-`TG_API_ID`, `TG_API_HASH`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`,
-`INFINITYFS_WEBDAV_USER`, `INFINITYFS_WEBDAV_PASSWORD`.
+Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório), `INFINITYFS_PASSPHRASE` (evita o
+prompt de senha; cuidado em máquinas compartilhadas), `TG_API_ID`, `TG_API_HASH`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `INFINITYFS_WEBDAV_USER`,
+`INFINITYFS_WEBDAV_PASSWORD`.
+
+## Compilando
+
+Requisitos comuns: [Rust](https://rustup.rs) 1.89+. Para a interface, também o
+[Node.js](https://nodejs.org) 20+.
+
+**Windows**: Visual Studio Build Tools (C++) e **libclang**, usada para gerar as ligações com o
+WinFsp. O Build Tools já traz a libclang; basta apontar para ela:
+
+```powershell
+$env:LIBCLANG_PATH = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
+cargo build --release      # binário em target\release\infinityfs.exe
+```
+
+O binário abre sem o WinFsp instalado (a DLL é carregada sob demanda); só o `mount` o exige.
+
+**Linux**: um compilador C e, para montar, o pacote `fuse3` (não é preciso a `libfuse-dev`):
+
+```bash
+sudo apt install build-essential fuse3
+cargo build --release      # binário em target/release/infinityfs
+```
+
+**macOS** (11 Big Sur ou mais novo): as ferramentas de linha de comando do Xcode
+(`xcode-select --install`):
+
+```bash
+cargo build --release                       # sem montagem; não precisa do macFUSE
+cargo build --release --features macfuse    # com montagem; exige o macFUSE para compilar
+```
+
+Com `--features macfuse`, o binário só abre com o macFUSE instalado, a não ser que a libfuse seja
+ligada de forma fraca, como a release faz: `RUSTFLAGS="-C link-arg=-Wl,-weak-lfuse"`.
+
+*Features* da CLI: `telegram`, `http` (S3 e WebDAV), `mount` e, no macOS, `macfuse`. Exemplo sem a
+unidade virtual (dispensa a libclang):
+`cargo build --release -p infinityfs-cli --no-default-features --features telegram,http`.
+
+**Interface gráfica**: no Linux, instale antes as bibliotecas do WebView
+(`sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`); no Windows e no
+macOS o WebView já vem com o sistema.
+
+```bash
+cd crates/infinityfs-gui
+npm install
+npm run tauri dev                              # desenvolvimento, com recarga automática
+npm run tauri build                            # NSIS no Windows; .deb/AppImage no Linux
+npm run tauri build -- --bundles dmg           # macOS (acrescente --features macfuse para montar)
+```
 
 ## ⚠️ Cuidados
 
@@ -486,21 +588,19 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 - O cabeçalho do manifesto expõe ao provedor o sal do scrypt e os parâmetros do repositório (não são
   segredos) e o tamanho aproximado do índice.
 - **`telegram.session` dá acesso total à sua conta do Telegram.** Proteja essa pasta. Pelo mesmo
-  motivo, use no S3/WebDAV uma chave ou senha de app **restrita** ao bucket/pasta: ela fica no índice
-  local (não vai para o backup do índice).
+  motivo, use no S3/WebDAV uma chave ou senha de app **restrita** ao bucket/pasta: ela fica no
+  índice local (não vai para o backup do índice).
 - Versões guardam o conteúdo anterior dos arquivos: apagar um arquivo **não** apaga os dados dele
   até a versão sair da retenção (ou `trash --empty`) e o `gc` rodar.
-- O índice local e a pasta `staging` (arquivos em edição ou aguardando envio) ficam **em texto claro**
-  no seu disco; os blocos no backend e no cache em disco são cifrados. Use BitLocker/LUKS se o
-  computador for compartilhado.
-- Na unidade virtual, permissões (NTFS ou Unix), atributos e datas definidos manualmente não são guardados.
-- Editar um arquivo grande pela unidade exige espaço livre local equivalente até ele ser enviado.
+- O índice local e a pasta `staging` ficam **em texto claro** no seu disco; os blocos no backend e no
+  cache em disco são cifrados. Use BitLocker, LUKS ou FileVault se o computador for compartilhado.
 - Com a abertura automática ligada, a senha do repositório fica no cofre do sistema (Gerenciador de
-  Credenciais do Windows / Keychain do macOS): quem usar a sua conta do computador abre o repositório
-  sem digitá-la. Desligue a opção em computadores compartilhados.
-- O Telegram não oferece SLA nem garantia de durabilidade, e contas podem sofrer limites ou bloqueios.
-  **Não use como cópia única de nada importante.**
-- O uso deve respeitar os [Termos de Serviço](https://telegram.org/tos) e os termos da API do Telegram.
+  Credenciais do Windows ou Keychain do macOS): quem usar a sua conta do computador abre o
+  repositório sem digitá-la. Desligue a opção em computadores compartilhados.
+- O Telegram não oferece SLA nem garantia de durabilidade, e contas podem sofrer limites ou
+  bloqueios. **Não use como cópia única de nada importante.**
+- O uso deve respeitar os [Termos de Serviço](https://telegram.org/tos) e os termos da API do
+  Telegram.
 
 ## Roadmap
 
@@ -512,20 +612,23 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 | v0.4 | Cache em disco (cifrado), pré-busca para streaming, FUSE no Linux | ✅ |
 | v0.5 | Interface gráfica (Tauri + React) e monitor de transferências | ✅ |
 | v1.0 | Múltiplos backends (S3, WebDAV), sincronização e versionamento | ✅ |
-| v1.1 | Login no Telegram por QR Code, canal privado criado automaticamente, bandeja e início com o sistema | ✅ |
+| v1.1 | Login no Telegram por QR Code, canal privado automático, bandeja, início com o sistema, macOS e pacotes para os três sistemas | ✅ |
+| Próximas | Interface em vários idiomas, atualização automática, teste de montagem real no macOS, arquivos sob demanda nativos (Cloud Files no Windows, File Provider no macOS) | 🔜 |
 
-## Testes
+## Testes e CI
 
-```powershell
-cargo test                                   # CLI e bibliotecas
-cd crates\infinityfs-gui; npm run build; cargo test -p infinityfs-gui   # interface
+```bash
+cargo test                                                        # CLI e bibliotecas
+cd crates/infinityfs-gui && npm run build && cargo test -p infinityfs-gui   # interface
 ```
 
 A lógica da unidade virtual (`infinityfs-vfs/tests`) é testada sem WinFsp nem FUSE. A CI (GitHub
-Actions) roda os testes no Windows, no Linux e no macOS, compila a interface gráfica nos três
-sistemas (e, no macOS, também a montagem com o macFUSE instalado) e faz uma **montagem FUSE de verdade** no Linux
-(`scripts/fuse-smoke.sh`): copia, edita, renomeia e apaga arquivos pela pasta montada, remonta e
-confere o conteúdo, inclusive lendo só do cache em disco, com o backend fora do ar.
+Actions) roda os testes e o clippy no Windows, no Linux e no macOS, compila a interface gráfica nos
+três sistemas (e, no macOS, também a montagem com o macFUSE instalado) e faz uma **montagem FUSE
+de verdade** no Linux (`scripts/fuse-smoke.sh`): copia, edita, renomeia e apaga arquivos pela pasta
+montada, remonta e confere o conteúdo, inclusive lendo só do cache em disco, com o backend fora do
+ar. No macOS a montagem não é testada de verdade, porque a extensão do macFUSE não pode ser aprovada
+num servidor de CI.
 
 Os backends S3 e WebDAV são testados contra um servidor falso embutido nos testes (que confere a
 assinatura SigV4 e as regras do WebDAV) e, na CI, contra servidores reais (`rclone serve s3` e
@@ -536,10 +639,11 @@ assinatura SigV4 e as regras do WebDAV) e, na CI, contra servidores reais (`rclo
 
 Cada tag `v*` dispara `.github/workflows/release.yml`, que gera os pacotes de Windows (NSIS), Linux
 (.deb e AppImage, compilados no Ubuntu 22.04 para rodar em distribuições mais novas) e macOS
-(.dmg universal), além da CLI de cada sistema, e os anexa à release da tag.
+(.dmg universal, conferindo que abre sem o macFUSE), além da CLI de cada sistema e do
+`SHA256SUMS.txt`, e os anexa à release da tag.
 
 ## Licença
 
-MIT.
+[MIT](LICENSE).
 
 [grammers]: https://codeberg.org/Lonami/grammers
