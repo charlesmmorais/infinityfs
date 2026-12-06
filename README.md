@@ -136,7 +136,8 @@ Abra o **InfinityFS** (`infinityfs-gui`). A tela inicial lista os repositórios 
 **Adicionar existente**. Por ela você:
 
 - **cria repositórios** (pasta local/HD externo, Telegram, S3 ou WebDAV, com ou sem criptografia) e faz o
-  **login no Telegram** (telefone, código e senha de duas etapas) sem usar o terminal;
+  **login no Telegram** (por **QR Code** ou telefone e código, com a senha de duas etapas) sem
+  usar o terminal;
 - **abre** um repositório com a senha e navega pelos arquivos: enviar arquivos e pastas (botões ou
   **arrastando do Explorer**), baixar, criar pasta, renomear e apagar;
 - mostra as **versões** de um arquivo (duplo clique) para baixar ou restaurar uma delas, e recupera
@@ -146,6 +147,10 @@ Abra o **InfinityFS** (`infinityfs-gui`). A tela inicial lista os repositórios 
 - acompanha o **monitor de transferências**: velocidade de envio/recebimento em tempo real
   (gráfico dos últimos 90 s), envios e downloads em andamento com progresso e tempo restante, fila
   de envio, deduplicação, acertos de cache e o registro de eventos;
+- fica na **bandeja do sistema**: fechar a janela não desmonta a unidade. Em **Manutenção ›
+  Inicialização e bandeja** dá para **iniciar com o sistema** e abrir e montar um repositório sozinho
+  (a senha fica no Gerenciador de Credenciais do Windows / Keychain do macOS, nunca em arquivo; no
+  Linux, no keyring do kernel, até reiniciar);
 - em **Manutenção**: verifica a integridade, ajusta a retenção de versões, libera espaço (GC), esvazia o cache em disco e envia
   o backup do índice.
 
@@ -176,9 +181,14 @@ infinityfs info
 $env:TG_API_ID = "123456"
 $env:TG_API_HASH = "abcdef..."
 infinityfs init --backend telegram --target me      # ou --target @meu_canal_privado
-infinityfs login --phone +5561999999999
+infinityfs login                                    # QR Code no terminal; ou --phone +5561999999999
 infinityfs put .\Projetos --dest /projetos
 ```
+
+`login` mostra um **QR Code**: no celular, abra o Telegram › Configurações › Dispositivos ›
+Conectar dispositivo e aponte a câmera (o código se renova sozinho). Sem câmera, use
+`login --phone +55…` para entrar pelo código enviado ao app. A verificação em duas etapas é pedida
+nos dois casos.
 
 `--target me` usa as *Mensagens Salvas*. Para manter os blocos fora do seu chat pessoal, use um
 **canal privado** (crie-o no app do Telegram, só com você como membro):
@@ -337,7 +347,7 @@ infinityfs restore --backend webdav --url https://nuvem.exemplo.com/remote.php/d
 
 # Telegram: o primeiro comando salva a configuração; faça login e repita
 infinityfs restore --backend telegram --api-id 123456 --target me
-infinityfs login --phone +5561999999999
+infinityfs login
 infinityfs restore
 ```
 
@@ -349,7 +359,7 @@ Alterações feitas depois do último backup não estarão no índice restaurado
 | Comando | O que faz |
 | --- | --- |
 | `init` | Cria o repositório (backend, senha, tamanho de bloco, compressão) |
-| `login` | Autentica no Telegram e salva a sessão |
+| `login [--phone +55…]` | Autentica no Telegram (QR Code ou código) e salva a sessão |
 | `telegram-chats` | Lista seus canais e grupos (para usar um canal privado como destino) |
 | `migrate --backend … [--delete-old]` | Muda o destino dos blocos copiando tudo (retomável) |
 | `put <origens…> --dest /pasta` | Envia arquivos/pastas (blocos repetidos não são reenviados) |

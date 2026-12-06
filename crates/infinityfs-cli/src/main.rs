@@ -150,12 +150,13 @@ enum Cmd {
         #[arg(long)]
         no_encryption: bool,
     },
-    /// Faz login no Telegram (uma vez por repositório).
+    /// Faz login no Telegram (uma vez por repositório): por QR Code, ou com --phone pelo código.
     #[cfg(feature = "telegram")]
     Login {
-        /// Telefone em formato internacional, ex.: +5561999999999.
+        /// Entra pelo código enviado a este telefone (formato internacional, ex.: +5561999999999)
+        /// em vez do QR Code.
         #[arg(long)]
-        phone: String,
+        phone: Option<String>,
         /// api_hash obtido em https://my.telegram.org (não é salvo).
         #[arg(long, env = "TG_API_HASH", hide_env_values = true)]
         api_hash: String,
@@ -346,7 +347,7 @@ async fn run(cli: Cli) -> Result<()> {
                 chunk_mib
             );
             if engine.backend_name() == "telegram" {
-                println!("Próximo passo: {} login --phone +55...", cmd(&repo));
+                println!("Próximo passo: {} login", cmd(&repo));
             }
         }
 
@@ -357,17 +358,33 @@ async fn run(cli: Cli) -> Result<()> {
                 println!("Já existe uma sessão ativa neste repositório.");
                 return Ok(());
             }
-            let who = tg
-                .login(
-                    &phone,
-                    &api_hash,
-                    || prompt("Código recebido no Telegram: ").unwrap_or_default(),
-                    |hint| {
-                        let msg = format!("Senha da verificação em duas etapas{}: ", hint.map(|h| format!(" (dica: {h})")).unwrap_or_default());
-                        rpassword::prompt_password(msg).unwrap_or_default()
-                    },
-                )
-                .await?;
+            let ask_password = |hint: Option<&str>| {
+                let msg = format!("Senha da verificação em duas etapas{}: ", hint.map(|h| format!(" (dica: {h})")).unwrap_or_default());
+                rpassword::prompt_password(msg).unwrap_or_default()
+            };
+            let who = match phone {
+                Some(phone) => {
+                    tg.login(&phone, &api_hash, || prompt("Código recebido no Telegram: ").unwrap_or_default(), ask_password)
+                        .await?
+                }
+                None => {
+                    let show = |url: &str, expires: i64| {
+                        let secs = expires - chrono_now();
+                        match infinityfs_app::qr_text(url) {
+                            Ok(qr) => println!("
+{qr}"),
+                            Err(e) => println!("
+(não foi possível desenhar o QR Code: {e})
+{url}"),
+                        }
+                        println!(
+                            "No celular: Telegram › Configurações › Dispositivos › Conectar dispositivo, e aponte a câmera                              para o código acima (válido por {secs} s; um novo aparece sozinho)."
+                        );
+                        println!("Sem câmera? Rode com --phone +55... para entrar pelo código.");
+                    };
+                    tg.login_qr(&api_hash, show, ask_password, || false).await?
+                }
+            };
             println!("Login feito como {who}. A sessão foi salva em {}", repo.join(SESSION_FILE).display());
             println!("Atenção: esse arquivo dá acesso total à sua conta do Telegram — proteja-o.");
         }
@@ -587,7 +604,7 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::TelegramChats { api_id } => {
             let tg = infinityfs_app::telegram_for(&repo, api_id).await?;
             if !tg.is_authorized().await? {
-                bail!("sessão do Telegram não autorizada — rode `{} login --phone +55...`", cmd(&repo));
+                bail!("sessão do Telegram não autorizada — rode `{} login`", cmd(&repo));
             }
             let chats = tg.list_chats().await?;
             if chats.is_empty() {
@@ -966,7 +983,7 @@ async fn open_engine(repo: &Path) -> Result<Engine> {
 /// Acrescenta a dica de login quando a sessão do Telegram não está autorizada.
 fn login_hint(repo: &Path, e: anyhow::Error) -> anyhow::Error {
     if e.is::<TelegramNotAuthorized>() {
-        anyhow!("{e} — rode `{} login --phone +55...`", cmd(repo))
+        anyhow!("{e} — rode `{} login`", cmd(repo))
     } else {
         e
     }
@@ -1136,6 +1153,10 @@ fn new_passphrase() -> Result<String> {
 }
 
 #[cfg_attr(not(feature = "telegram"), allow(dead_code))]
+fn chrono_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
 fn prompt(msg: &str) -> Result<String> {
     print!("{msg}");
     std::io::stdout().flush()?;

@@ -27,8 +27,13 @@ anyhow.workspace = true
 tokio.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+# Senha do repositório para o início automático: Gerenciador de Credenciais
+# (Windows), Keychain (macOS) ou keyring do kernel (Linux, até reiniciar).
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

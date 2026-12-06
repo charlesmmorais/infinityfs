@@ -18,6 +18,6 @@ pub use local::LocalBackend;
 #[cfg(feature = "http")]
 pub use s3::{S3Backend, S3Config};
 #[cfg(feature = "telegram")]
-pub use telegram::{ChatHandle, ChatInfo, Target as TelegramTarget, TelegramBackend};
+pub use telegram::{qr_login_url, ChatHandle, ChatInfo, Target as TelegramTarget, TelegramBackend};
 #[cfg(feature = "http")]
 pub use webdav::{WebDavBackend, WebDavConfig};

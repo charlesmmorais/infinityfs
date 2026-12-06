@@ -172,6 +172,18 @@ export interface MigrateResult {
   deleteFailures: number;
 }
 
+export interface StartupSettings {
+  trayOnClose: boolean;
+  autostart: boolean;
+  autoOpen: { repo: string; mountPoint: string | null; ready: boolean } | null;
+}
+
+export interface StartupReq {
+  trayOnClose: boolean;
+  autostart: boolean;
+  autoOpen: { repo: string; mountPoint: string | null; passphrase: string | null } | null;
+}
+
 export interface MountPoints {
   supported: boolean;
   free: string[];
@@ -215,6 +227,9 @@ export const api = {
   upload: (sources: string[], dest: string) => invoke<void>("upload", { sources, dest }),
   download: (paths: string[], dest: string) => invoke<void>("download", { paths, dest }),
   mountPoints: () => invoke<MountPoints>("mount_points"),
+  startupSettings: () => invoke<StartupSettings>("startup_settings"),
+  setStartup: (req: StartupReq) => invoke<void>("set_startup", { req }),
+  takeNotice: () => invoke<string | null>("take_notice"),
   mount: (mountPoint: string) => invoke<string>("mount", { mountPoint }),
   unmount: () => invoke<void>("unmount"),
   backupNow: () => invoke<void>("backup_now"),

@@ -18,7 +18,8 @@
         "height": 760,
         "minWidth": 860,
         "minHeight": 560,
-        "dragDropEnabled": true
+        "dragDropEnabled": true,
+        "visible": false
       }
     ],
     "security": {

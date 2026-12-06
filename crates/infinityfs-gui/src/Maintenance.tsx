@@ -1,8 +1,19 @@
-// Manutenção: integridade, versões, limpeza de blocos sem uso, cache e backup.
+// Manutenção: integridade, versões, inicialização e bandeja, limpeza de blocos
+// sem uso, cache e backup.
 
 import { useEffect, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, backendLabel, errorMessage, fmtTime, human, Status, VerifyResult, VersionPolicy } from "./api";
+import {
+  api,
+  backendLabel,
+  errorMessage,
+  fmtTime,
+  human,
+  StartupSettings,
+  Status,
+  VerifyResult,
+  VersionPolicy,
+} from "./api";
 import { Spinner, useToast } from "./ui";
 
 export default function Maintenance({ status }: { status: Status }) {
@@ -120,6 +131,8 @@ export default function Maintenance({ status }: { status: Status }) {
 
       <VersionsPanel status={status} />
 
+      <StartupPanel status={status} />
+
       <section className="panel">
         <h3>Liberar espaço no backend</h3>
         <p className="muted">
@@ -232,6 +245,114 @@ function VersionsPanel({ status }: { status: Status }) {
       <button disabled={!dirty || saving} onClick={save}>
         {saving ? <Spinner /> : "Salvar retenção"}
       </button>
+    </section>
+  );
+}
+
+/** Início com o sistema, bandeja e abertura automática deste repositório. */
+function StartupPanel({ status }: { status: Status }) {
+  const repo = status.repo!;
+  const [saved, setSaved] = useState<StartupSettings | null>(null);
+  const [trayOnClose, setTrayOnClose] = useState(true);
+  const [autostart, setAutostart] = useState(false);
+  const [autoOpen, setAutoOpen] = useState(false);
+  const [mountPoint, setMountPoint] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [saving, setSaving] = useState(false);
+  const toast = useToast();
+
+  const otherRepo = saved?.autoOpen && saved.autoOpen.repo !== repo.path ? saved.autoOpen.repo : null;
+  const thisReady = !!saved?.autoOpen && saved.autoOpen.repo === repo.path && saved.autoOpen.ready;
+  const needsPassword = autoOpen && repo.encrypted && !thisReady;
+
+  const load = async () => {
+    try {
+      const s = await api.startupSettings();
+      setSaved(s);
+      setTrayOnClose(s.trayOnClose);
+      setAutostart(s.autostart);
+      const mine = s.autoOpen?.repo === repo.path;
+      setAutoOpen(mine);
+      setMountPoint(mine ? (s.autoOpen?.mountPoint ?? "") : (repo.mountPoint ?? ""));
+    } catch (e) {
+      toast("error", errorMessage(e));
+    }
+  };
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repo.path]);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      // Desmarcar aqui só desliga a abertura automática se ela for deste repositório.
+      const keepOther = !autoOpen && otherRepo ? saved!.autoOpen : null;
+      await api.setStartup({
+        trayOnClose,
+        autostart,
+        autoOpen: autoOpen
+          ? { repo: repo.path, mountPoint: mountPoint.trim() || null, passphrase: passphrase || null }
+          : keepOther
+            ? { repo: keepOther.repo, mountPoint: keepOther.mountPoint, passphrase: null }
+            : null,
+      });
+      setPassphrase("");
+      toast("success", "Preferências de inicialização salvas.");
+      await load();
+    } catch (e) {
+      toast("error", errorMessage(e));
+    }
+    setSaving(false);
+  };
+
+  if (!saved) return null;
+  return (
+    <section className="panel">
+      <h3>Inicialização e bandeja</h3>
+      <label className="check">
+        <input type="checkbox" checked={trayOnClose} onChange={(e) => setTrayOnClose(e.target.checked)} />
+        Fechar a janela deixa o InfinityFS na bandeja (a unidade continua montada)
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={autostart} onChange={(e) => setAutostart(e.target.checked)} />
+        Iniciar com o sistema, só na bandeja
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={autoOpen} onChange={(e) => setAutoOpen(e.target.checked)} />
+        Ao iniciar, abrir este repositório
+      </label>
+      {otherRepo && !autoOpen && (
+        <p className="muted small">
+          Hoje o repositório aberto ao iniciar é <strong>{otherRepo}</strong>.
+        </p>
+      )}
+      {autoOpen && (
+        <div className="indent">
+          <label>
+            e montar em (vazio: só abrir)
+            <input value={mountPoint} onChange={(e) => setMountPoint(e.target.value)} placeholder="T:" />
+          </label>
+          {repo.encrypted && (
+            <label>
+              Senha do repositório {thisReady ? "(já guardada — preencha só para trocar)" : ""}
+              <input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
+            </label>
+          )}
+          {repo.encrypted && (
+            <p className="muted small">
+              A senha fica no cofre do sistema (Gerenciador de Credenciais do Windows / Keychain do macOS), não em
+              arquivo. Quem usar esta conta do computador consegue abrir o repositório sem digitá-la.
+            </p>
+          )}
+        </div>
+      )}
+      <div className="row">
+        <button className="primary" disabled={saving || (needsPassword && !passphrase)} onClick={save}>
+          {saving ? <Spinner /> : null} Salvar
+        </button>
+      </div>
     </section>
   );
 }

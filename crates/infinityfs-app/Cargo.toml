@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [features]
 default = ["telegram", "http", "mount"]
-telegram = ["infinityfs-backends/telegram"]
+telegram = ["infinityfs-backends/telegram", "dep:qrcode"]
 # Backends S3 e WebDAV.
 http = ["infinityfs-backends/http"]
 mount = ["infinityfs-vfs/winfsp", "infinityfs-vfs/fuse"]
@@ -22,6 +22,7 @@ anyhow.workspace = true
 tokio.workspace = true
 sha2.workspace = true
 hex.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

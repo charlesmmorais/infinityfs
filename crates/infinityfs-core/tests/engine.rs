@@ -179,6 +179,11 @@ async fn reopen_requires_correct_passphrase() {
         let e = Engine::init(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), Some(PASS), opts(64)).unwrap();
         e.put_bytes(b"persisted across sessions", "/p").await.unwrap();
     }
+    // Conferir a senha sem abrir (início automático da interface).
+    let meta = MetadataStore::open(&db).unwrap();
+    assert!(Engine::check_passphrase(&meta, PASS).is_ok());
+    assert!(matches!(Engine::check_passphrase(&meta, "wrong"), Err(Error::WrongPassphrase)));
+    drop(meta);
     assert!(matches!(
         Engine::open(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), Some("wrong")),
         Err(Error::WrongPassphrase)

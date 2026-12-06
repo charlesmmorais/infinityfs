@@ -9,9 +9,49 @@
 mod commands;
 mod error;
 mod files;
+mod startup;
 mod state;
 
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+
+/// Ícone na bandeja: clique abre a janela; o menu abre ou sai.
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Abrir o InfinityFS", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("InfinityFS")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => startup::show_main(app),
+            "quit" => quit_app(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                startup::show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+/// Sair: com um repositório aberto, a interface desmonta, espera os envios e
+/// faz o backup antes (e depois chama `exit_app`).
+fn quit_app(app: &AppHandle) {
+    if app.state::<state::AppState>().has_session() {
+        startup::show_main(app);
+        let _ = app.emit("close-requested", ());
+    } else {
+        app.exit(0);
+    }
+}
 
 fn main() {
     // Um runtime Tokio multithread próprio: a camada virtual usa `block_on`
@@ -20,7 +60,13 @@ fn main() {
     tauri::async_runtime::set(rt.handle().clone());
 
     tauri::Builder::default()
+        // Uma segunda execução (atalho, menu Iniciar) só traz a janela da primeira.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| startup::show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![startup::AUTOSTART_ARG]),
+        ))
         .manage(state::AppState::default())
         .invoke_handler(tauri::generate_handler![
             commands::list_repos,
@@ -56,11 +102,31 @@ fn main() {
             commands::version_policy,
             commands::set_version_policy,
             commands::sync_folder,
+            startup::startup_settings,
+            startup::set_startup,
+            startup::take_notice,
         ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            build_tray(&handle)?;
+            // Pelo início automático, começa só na bandeja.
+            if !std::env::args().any(|a| a == startup::AUTOSTART_ARG) {
+                startup::show_main(&handle);
+            }
+            tauri::async_runtime::spawn(startup::auto_open(handle));
+            Ok(())
+        })
         .on_window_event(|window, event| {
-            // Com um repositório aberto, o frontend conduz o fechamento
-            // (desmontar, esperar envios, backup) e depois chama `exit_app`.
+            // Fechar a janela: vai para a bandeja (a unidade continua montada)
+            // ou, se o usuário preferir, sai. Com um repositório aberto, o
+            // frontend conduz a saída (desmontar, esperar envios, backup) e
+            // depois chama `exit_app`.
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if startup::load(window.app_handle()).tray_on_close {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 let state = window.state::<state::AppState>();
                 if state.has_session() {
                     api.prevent_close();
