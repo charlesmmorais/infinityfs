@@ -570,8 +570,8 @@ npm run tauri build -- --bundles dmg           # macOS(挂载需加 --features m
 | v0.4 | 磁盘缓存(加密)、面向流媒体的预读、Linux 上的 FUSE | ✅ |
 | v0.5 | 桌面应用(Tauri + React)和传输监视器 | ✅ |
 | v1.0 | 多种后端(S3、WebDAV)、同步和版本 | ✅ |
-| v1.1 | 二维码登录 Telegram、自动创建私有频道、托盘、开机启动、macOS 以及三个系统的安装包 | ✅ |
-| 下一步 | 多语言界面、自动更新、在 macOS 上真实测试挂载、原生按需文件(Windows 的 Cloud Files、macOS 的 File Provider) | 🔜 |
+| v1.1 | 二维码登录 Telegram、自动创建私有频道、托盘、开机启动、macOS、三个系统的安装包以及 9 种语言的界面 | ✅ |
+| 下一步 | 自动更新、在 macOS 上真实测试挂载、原生按需文件(Windows 的 Cloud Files、macOS 的 File Provider) | 🔜 |
 
 ## 测试与 CI
 

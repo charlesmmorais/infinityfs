@@ -631,8 +631,8 @@ npm run tauri build -- --bundles dmg           # macOS (añade --features macfus
 | v0.4 | Caché en disco (cifrada), lectura anticipada para streaming, FUSE en Linux | ✅ |
 | v0.5 | Aplicación de escritorio (Tauri + React) y monitor de transferencias | ✅ |
 | v1.0 | Varios backends (S3, WebDAV), sincronización y versiones | ✅ |
-| v1.1 | Inicio de sesión en Telegram con código QR, canal privado automático, bandeja, inicio con el sistema, macOS y paquetes para los tres sistemas | ✅ |
-| Próximas | Interfaz en varios idiomas, actualización automática, prueba de montaje real en macOS, archivos bajo demanda nativos (Cloud Files en Windows, File Provider en macOS) | 🔜 |
+| v1.1 | Inicio de sesión en Telegram con código QR, canal privado automático, bandeja, inicio con el sistema, macOS, paquetes para los tres sistemas e interfaz en 9 idiomas | ✅ |
+| Próximas | Actualización automática, prueba de montaje real en macOS, archivos bajo demanda nativos (Cloud Files en Windows, File Provider en macOS) | 🔜 |
 
 ## Pruebas y CI
 

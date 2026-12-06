@@ -648,8 +648,8 @@ npm run tauri build -- --bundles dmg           # macOS (--features macfuse anhä
 | v0.4 | Festplatten-Cache (verschlüsselt), Vorauslesen für Streaming, FUSE unter Linux | ✅ |
 | v0.5 | Desktop-App (Tauri + React) und Übertragungsmonitor | ✅ |
 | v1.0 | Mehrere Backends (S3, WebDAV), Synchronisation und Versionen | ✅ |
-| v1.1 | Telegram-Anmeldung per QR-Code, automatischer privater Kanal, Infobereich, Autostart, macOS und Pakete für alle drei Systeme | ✅ |
-| Demnächst | Mehrsprachige Oberfläche, automatische Updates, echter Einbindungstest unter macOS, native Dateien auf Abruf (Cloud Files unter Windows, File Provider unter macOS) | 🔜 |
+| v1.1 | Telegram-Anmeldung per QR-Code, automatischer privater Kanal, Infobereich, Autostart, macOS, Pakete für alle drei Systeme und Oberfläche in 9 Sprachen | ✅ |
+| Demnächst | Automatische Updates, echter Einbindungstest unter macOS, native Dateien auf Abruf (Cloud Files unter Windows, File Provider unter macOS) | 🔜 |
 
 ## Tests und CI
 

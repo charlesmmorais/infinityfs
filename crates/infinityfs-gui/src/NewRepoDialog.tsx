@@ -5,6 +5,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, BackendKind, errorMessage, RepoInfo } from "./api";
 import { emptyS3, emptyWebDav, S3Fields, s3Problem, WebDavFields, webDavProblem } from "./RemoteFields";
 import { Modal, Spinner } from "./ui";
+import { t } from "./i18n";
 
 export default function NewRepoDialog(props: { onCancel: () => void; onCreated: (r: RepoInfo) => void }) {
   const [name, setName] = useState("");
@@ -26,12 +27,12 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
   const [error, setError] = useState<string | null>(null);
 
   const problem = (() => {
-    if (!name.trim()) return "Dê um nome ao repositório.";
-    if (backend === "local" && !blocksPath) return "Escolha a pasta onde os blocos serão guardados.";
-    if (backend === "telegram" && !/^\d+$/.test(apiId)) return "Informe o api_id (número) obtido em my.telegram.org.";
-    if (backend === "telegram" && destKind === "new" && !channelName.trim()) return "Dê um nome ao canal.";
+    if (!name.trim()) return t("Dê um nome ao repositório.");
+    if (backend === "local" && !blocksPath) return t("Escolha a pasta onde os blocos serão guardados.");
+    if (backend === "telegram" && !/^\d+$/.test(apiId)) return t("Informe o api_id (número) obtido em my.telegram.org.");
+    if (backend === "telegram" && destKind === "new" && !channelName.trim()) return t("Dê um nome ao canal.");
     if (backend === "telegram" && destKind === "other" && !otherTarget.trim())
-      return "Informe o @nome ou o id do canal ou grupo.";
+      return t("Informe o @nome ou o id do canal ou grupo.");
     if (backend === "s3") {
       const p = s3Problem(s3);
       if (p) return p;
@@ -40,13 +41,13 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
       const p = webDavProblem(webdav);
       if (p) return p;
     }
-    if (encrypt && [...pass].length < 12) return "A senha precisa ter pelo menos 12 caracteres.";
-    if (encrypt && pass !== pass2) return "As senhas não conferem.";
+    if (encrypt && [...pass].length < 12) return t("A senha precisa ter pelo menos 12 caracteres.");
+    if (encrypt && pass !== pass2) return t("As senhas não conferem.");
     return null;
   })();
 
   const browse = async () => {
-    const dir = await openDialog({ directory: true, title: "Pasta dos blocos" });
+    const dir = await openDialog({ directory: true, title: t("Pasta dos blocos") });
     if (typeof dir === "string") setBlocksPath(dir);
   };
 
@@ -74,31 +75,31 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
 
   return (
     <Modal
-      title="Novo repositório"
+      title={t("Novo repositório")}
       onClose={busy ? undefined : props.onCancel}
       wide
       footer={
         <>
           <span className="muted small grow">{problem ?? ""}</span>
           <button onClick={props.onCancel} disabled={busy}>
-            Cancelar
+            {t("Cancelar")}
           </button>
           <button className="primary" onClick={submit} disabled={busy || !!problem}>
-            {busy ? <Spinner /> : "Criar"}
+            {busy ? <Spinner /> : t("Criar")}
           </button>
         </>
       }
     >
       <label>
-        Nome
-        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="ex.: fotos" />
+        {t("Nome")}
+        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("ex.: fotos")} />
       </label>
 
       <fieldset>
-        <legend>Onde guardar os blocos</legend>
+        <legend>{t("Onde guardar os blocos")}</legend>
         <div className="segmented">
           <button className={backend === "local" ? "on" : ""} onClick={() => setBackend("local")}>
-            Pasta / disco
+            {t("Pasta / disco")}
           </button>
           <button className={backend === "telegram" ? "on" : ""} onClick={() => setBackend("telegram")}>
             Telegram
@@ -111,17 +112,17 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
           </button>
         </div>
         <p className="muted small">
-          {backend === "local" && "Uma pasta no computador, num disco externo ou na rede (NAS)."}
-          {backend === "telegram" && "Mensagens Salvas ou um canal privado da sua conta do Telegram."}
-          {backend === "s3" && "AWS S3 ou compatível: Backblaze B2, Cloudflare R2, Wasabi, MinIO…"}
-          {backend === "webdav" && "Nextcloud, ownCloud, Synology/QNAP, Koofr, Box e outros servidores WebDAV."}
+          {backend === "local" && t("Uma pasta no computador, num disco externo ou na rede (NAS).")}
+          {backend === "telegram" && t("Mensagens Salvas ou um canal privado da sua conta do Telegram.")}
+          {backend === "s3" && t("AWS S3 ou compatível: Backblaze B2, Cloudflare R2, Wasabi, MinIO…")}
+          {backend === "webdav" && t("Nextcloud, ownCloud, Synology/QNAP, Koofr, Box e outros servidores WebDAV.")}
         </p>
         {backend === "local" && (
           <label>
-            Pasta dos blocos
+            {t("Pasta dos blocos")}
             <div className="row">
               <input className="grow" value={blocksPath} onChange={(e) => setBlocksPath(e.target.value)} />
-              <button onClick={browse}>Escolher…</button>
+              <button onClick={browse}>{t("Escolher…")}</button>
             </div>
           </label>
         )}
@@ -133,64 +134,62 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
             </label>
             <div className="row">
               <label className="grow">
-                Onde guardar os blocos
+                {t("Onde guardar os blocos")}
                 <select value={destKind} onChange={(e) => setDestKind(e.target.value as typeof destKind)}>
-                  <option value="new">Canal privado novo</option>
-                  <option value="me">Mensagens Salvas</option>
-                  <option value="other">Canal ou grupo que já existe</option>
+                  <option value="new">{t("Canal privado novo")}</option>
+                  <option value="me">{t("Mensagens Salvas")}</option>
+                  <option value="other">{t("Canal ou grupo que já existe")}</option>
                 </select>
               </label>
               {destKind === "new" && (
                 <label className="grow">
-                  Nome do canal
+                  {t("Nome do canal")}
                   <input value={channelName} maxLength={128} onChange={(e) => setChannelName(e.target.value)} />
                 </label>
               )}
               {destKind === "other" && (
                 <label className="grow">
-                  @nome ou id (-100…)
+                  {t("@nome ou id (-100…)")}
                   <input value={otherTarget} onChange={(e) => setOtherTarget(e.target.value)} />
                 </label>
               )}
             </div>
             <p className="muted small">
-              Obtenha o api_id e o api_hash em my.telegram.org → API development tools. O login é feito logo depois de
-              criar
-              {destKind === "new"
-                ? "; o canal privado (só você como membro, sem link público) é criado na sua conta no primeiro uso."
-                : "."}
+              {t("Obtenha o api_id e o api_hash em my.telegram.org → API development tools. O login é feito logo depois de criar.")}
+              {destKind === "new" &&
+                " " + t("O canal privado (só você como membro, sem link público) é criado na sua conta no primeiro uso.")}
             </p>
           </>
         )}
         {backend === "s3" && <S3Fields value={s3} onChange={setS3} disabled={busy} />}
         {backend === "webdav" && <WebDavFields value={webdav} onChange={setWebdav} disabled={busy} />}
         {(backend === "s3" || backend === "webdav") && (
-          <p className="muted small">Ao criar, um objeto de teste é gravado e apagado para conferir o acesso.</p>
+          <p className="muted small">{t("Ao criar, um objeto de teste é gravado e apagado para conferir o acesso.")}</p>
         )}
       </fieldset>
 
       <fieldset>
-        <legend>Criptografia</legend>
+        <legend>{t("Criptografia")}</legend>
         <label className="check">
           <input type="checkbox" checked={encrypt} onChange={(e) => setEncrypt(e.target.checked)} />
-          Cifrar os blocos (AES-256-GCM), recomendado
+          {t("Cifrar os blocos (AES-256-GCM), recomendado")}
         </label>
         {encrypt ? (
           <>
             <div className="row">
               <label className="grow">
-                Senha
+                {t("Senha")}
                 <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} />
               </label>
               <label className="grow">
-                Repita a senha
+                {t("Repita a senha")}
                 <input type="password" value={pass2} onChange={(e) => setPass2(e.target.value)} />
               </label>
             </div>
-            <p className="warn small">Sem a senha não há como recuperar os arquivos. Guarde-a em local seguro.</p>
+            <p className="warn small">{t("Sem a senha não há como recuperar os arquivos. Guarde-a em local seguro.")}</p>
           </>
         ) : (
-          <p className="warn small">Sem criptografia o provedor poderá ler seus arquivos.</p>
+          <p className="warn small">{t("Sem criptografia o provedor poderá ler seus arquivos.")}</p>
         )}
       </fieldset>
       {error && <p className="error">{error}</p>}

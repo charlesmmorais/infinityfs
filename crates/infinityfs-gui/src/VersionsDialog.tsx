@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, Entry, errorMessage, fmtTime, human, Version } from "./api";
 import { Modal, Spinner, useToast } from "./ui";
+import { t } from "./i18n";
 
 export default function VersionsDialog(props: { entry: Entry; onClose: (changed: boolean) => void }) {
   const { entry } = props;
@@ -40,38 +41,39 @@ export default function VersionsDialog(props: { entry: Entry; onClose: (changed:
         await api.restoreVersion(v.id, null);
         setChanged(true);
       },
-      `${entry.name} voltou à versão de ${fmtTime(v.modified)}. A versão que estava em uso foi guardada no histórico.`,
+      t("{name} voltou à versão de {date}. A versão que estava em uso foi guardada no histórico.", { name: entry.name, date: fmtTime(v.modified) }),
     );
 
   const download = async (v: Version) => {
-    const dest = await openDialog({ directory: true, title: "Baixar a versão para…" });
+    const dest = await openDialog({ directory: true, title: t("Baixar a versão para…") });
     if (typeof dest !== "string") return;
     run(v.id, async () => {
       const out = await api.downloadVersion(v.id, dest);
-      toast("success", `Versão salva em ${out}`);
+      toast("success", t("Versão salva em {path}", { path: out }));
     });
   };
 
   const remove = async (v: Version) => {
-    const ok = await ask(`Apagar a versão de ${fmtTime(v.modified)}? Não dá para desfazer.`, {
-      title: "Apagar versão",
+    const ok = await ask(t("Apagar a versão de {date}? Não dá para desfazer.", { date: fmtTime(v.modified) }), {
+      title: t("Apagar versão"),
       kind: "warning",
-      okLabel: "Apagar",
-      cancelLabel: "Cancelar",
+      okLabel: t("Apagar"),
+      cancelLabel: t("Cancelar"),
     });
     if (ok) run(v.id, () => api.deleteVersion(v.id));
   };
 
   return (
     <Modal
-      title={`Versões: ${entry.name}`}
+      title={t("Versões: {name}", { name: entry.name })}
       wide
       onClose={() => props.onClose(changed)}
-      footer={<button onClick={() => props.onClose(changed)}>Fechar</button>}
+      footer={<button onClick={() => props.onClose(changed)}>{t("Fechar")}</button>}
     >
       <p className="muted small">
-        Cada vez que o arquivo é substituído ou apagado, o conteúdo anterior é guardado aqui (veja a retenção em
-        Manutenção). Versões não ocupam espaço extra no que for igual entre elas.
+        {t(
+          "Cada vez que o arquivo é substituído ou apagado, o conteúdo anterior é guardado aqui (veja a retenção em Manutenção). Versões não ocupam espaço extra no que for igual entre elas.",
+        )}
       </p>
       {versions === null ? (
         <div className="center">
@@ -82,9 +84,9 @@ export default function VersionsDialog(props: { entry: Entry; onClose: (changed:
           <table className="files">
             <thead>
               <tr>
-                <th>Modificado em</th>
-                <th className="num">Tamanho</th>
-                <th>Guardada em</th>
+                <th>{t("Modificado em")}</th>
+                <th className="num">{t("Tamanho")}</th>
+                <th>{t("Guardada em")}</th>
                 <th />
               </tr>
             </thead>
@@ -93,7 +95,7 @@ export default function VersionsDialog(props: { entry: Entry; onClose: (changed:
                 <td>{fmtTime(entry.modified)}</td>
                 <td className="num">{human(entry.size)}</td>
                 <td>
-                  <span className="badge">versão atual</span>
+                  <span className="badge">{t("versão atual")}</span>
                 </td>
                 <td />
               </tr>
@@ -103,7 +105,7 @@ export default function VersionsDialog(props: { entry: Entry; onClose: (changed:
                   <td className="num">{human(v.size)}</td>
                   <td>
                     {fmtTime(v.archived)}
-                    {v.deleted && <span className="muted small"> (apagado)</span>}
+                    {v.deleted && <span className="muted small"> ({t("apagado")})</span>}
                   </td>
                   <td className="actions">
                     {busy === v.id ? (
@@ -111,13 +113,13 @@ export default function VersionsDialog(props: { entry: Entry; onClose: (changed:
                     ) : (
                       <>
                         <button className="small" disabled={busy !== null} onClick={() => download(v)}>
-                          Baixar
+                          {t("Baixar")}
                         </button>
                         <button className="small primary" disabled={busy !== null} onClick={() => restore(v)}>
-                          Restaurar
+                          {t("Restaurar")}
                         </button>
                         <button className="small danger" disabled={busy !== null} onClick={() => remove(v)}>
-                          Apagar
+                          {t("Apagar")}
                         </button>
                       </>
                     )}
@@ -126,7 +128,7 @@ export default function VersionsDialog(props: { entry: Entry; onClose: (changed:
               ))}
               {versions.length === 0 && (
                 <tr className="placeholder">
-                  <td colSpan={4}>Nenhuma versão anterior.</td>
+                  <td colSpan={4}>{t("Nenhuma versão anterior.")}</td>
                 </tr>
               )}
             </tbody>

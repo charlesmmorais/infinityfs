@@ -616,8 +616,8 @@ npm run tauri build -- --bundles dmg           # macOS(マウントには --feat
 | v0.4 | ディスクキャッシュ(暗号化)、ストリーミング向けの先読み、Linux の FUSE | ✅ |
 | v0.5 | デスクトップアプリ(Tauri + React)と転送モニター | ✅ |
 | v1.0 | 複数のバックエンド(S3、WebDAV)、同期、バージョン | ✅ |
-| v1.1 | QR コードでの Telegram ログイン、非公開チャンネルの自動作成、トレイ、自動起動、macOS、3 つのシステム向けパッケージ | ✅ |
-| 次 | 多言語インターフェース、自動更新、macOS での実際のマウントテスト、ネイティブのオンデマンドファイル(Windows の Cloud Files、macOS の File Provider) | 🔜 |
+| v1.1 | QR コードでの Telegram ログイン、非公開チャンネルの自動作成、トレイ、自動起動、macOS、3 つのシステム向けパッケージ、9 言語のインターフェース | ✅ |
+| 次 | 自動更新、macOS での実際のマウントテスト、ネイティブのオンデマンドファイル(Windows の Cloud Files、macOS の File Provider) | 🔜 |
 
 ## テストと CI
 
