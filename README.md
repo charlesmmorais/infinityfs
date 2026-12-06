@@ -5,6 +5,10 @@
 [![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue)](LICENSE)
 ![Windows | Linux | macOS](https://img.shields.io/badge/plataformas-Windows%20%7C%20Linux%20%7C%20macOS-555)
 
+**Português** · [English](README.en.md) · [Español](README.es.md) · [Français](README.fr.md) ·
+[Italiano](README.it.md) · [Deutsch](README.de.md) · [Русский](README.ru.md) · [日本語](README.ja.md) ·
+[中文](README.zh-CN.md)
+
 Sistema de arquivos virtual, **criptografado** e **independente de provedor**, escrito em Rust.
 Seus arquivos viram blocos cifrados que podem ficar numa pasta ou HD externo, no **Telegram**, em
 qualquer **S3** (AWS, Backblaze B2, Cloudflare R2, Wasabi, MinIO…) ou num servidor **WebDAV**
