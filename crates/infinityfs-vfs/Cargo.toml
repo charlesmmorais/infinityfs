@@ -14,7 +14,7 @@ fuse = ["dep:fuser", "dep:libc"]
 # Montagem no macOS via macFUSE (ou FUSE-T com `fuse.pc`). Fora do padrão: o
 # `fuser` precisa da libfuse já na compilação e o binário só abre com ela
 # instalada. Habilite com `--features infinityfs-cli/macfuse`.
-macfuse = ["dep:fuser_macfuse", "dep:libc"]
+macfuse = ["dep:infinityfs-macfuse", "infinityfs-macfuse/enable", "dep:libc"]
 
 [dependencies]
 infinityfs-core.workspace = true
@@ -38,8 +38,8 @@ fuser = { version = "0.19", optional = true, default-features = false }
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Nome próprio para a feature `fuse` (padrão) não puxá-lo no macOS.
-fuser_macfuse = { package = "fuser", version = "0.19", optional = true, default-features = false }
+# O `fuser` com a libfuse do macFUSE (veja crates/infinityfs-macfuse).
+infinityfs-macfuse = { path = "../infinityfs-macfuse", optional = true }
 libc = { version = "0.2", optional = true }
 
 [dev-dependencies]

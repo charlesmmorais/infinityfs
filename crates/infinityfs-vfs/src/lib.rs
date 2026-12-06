@@ -9,7 +9,7 @@
 pub mod vfs;
 
 #[cfg(all(target_os = "macos", feature = "macfuse"))]
-extern crate fuser_macfuse as fuser;
+extern crate infinityfs_macfuse as fuser;
 
 #[cfg(all(windows, feature = "winfsp"))]
 pub mod winfsp_fs;

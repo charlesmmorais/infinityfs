@@ -6,6 +6,7 @@ members = [
     "crates/infinityfs-vfs",
     "crates/infinityfs-app",
     "crates/infinityfs-cli",
+    "crates/infinityfs-macfuse",
     "crates/infinityfs-gui/src-tauri",
 ]
 # A interface gráfica precisa do frontend compilado (npm) e, no Linux, da
