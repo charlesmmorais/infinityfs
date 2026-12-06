@@ -573,6 +573,15 @@ impl Mounted {
     }
 }
 
+/// Se a libfuse do macFUSE foi carregada. Os pacotes prontos ligam a libfuse de
+/// forma fraca (`-weak-lfuse`): sem o macFUSE o programa abre normalmente, e as
+/// funções dela ficam nulas, por isso a conferência antes de montar.
+#[cfg(target_os = "macos")]
+pub fn macfuse_available() -> bool {
+    // SAFETY: dlsym com RTLD_DEFAULT e um nome terminado em NUL só consulta símbolos.
+    !unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"fuse_mount_compat25".as_ptr()) }.is_null()
+}
+
 #[cfg(target_os = "linux")]
 const HINT: &str = "o FUSE está instalado? `sudo apt install fuse3`";
 #[cfg(target_os = "macos")]
@@ -582,6 +591,11 @@ const HINT: &str = "o macFUSE está instalado e a extensão foi permitida em Aju
 /// `fusermount3`/`fusermount` do sistema (pacote `fuse3`); no macOS, a libfuse
 /// do macFUSE.
 pub fn mount(vfs: Arc<Vfs>, opts: &MountOptions) -> Result<Mounted, String> {
+    #[cfg(target_os = "macos")]
+    if !macfuse_available() {
+        return Err("o macFUSE não está instalado: instale com `brew install --cask macfuse` (ou em                     https://macfuse.github.io) e permita a extensão em Ajustes do Sistema"
+            .into());
+    }
     let mp: &Path = &opts.mount_point;
     if !mp.is_dir() {
         return Err(format!("{} não é uma pasta existente", mp.display()));

@@ -9,8 +9,8 @@ um para outro quando quiser.
 > **versionamento** (versões anteriores e lixeira), **sincronização de pastas** nos dois sentidos,
 > **interface gráfica** (Tauri + React) com navegador de arquivos e monitor de transferências,
 > linha de comando completa para **Windows, Linux e macOS**, montagem como unidade do Windows via
-> [WinFsp](https://winfsp.dev) ou como pasta no **Linux via FUSE** (e no **macOS via macFUSE**,
-> compilando com a feature `macfuse`), **backup cifrado do índice no backend** (com o backend e a
+> [WinFsp](https://winfsp.dev) ou como pasta no **Linux via FUSE** (e no **macOS via macFUSE**),
+> **pacotes prontos** para os três sistemas nas releases, **backup cifrado do índice no backend** (com o backend e a
 > senha você reconstrói tudo) e **cache em disco + pré-busca**. Novo na 1.1: **login no Telegram
 > por QR Code**, **canal privado criado automaticamente**, ícone na **bandeja** e **início com o
 > sistema** já montando a unidade.
@@ -93,6 +93,21 @@ O backend nunca vê nomes de arquivos: o snapshot é cifrado como qualquer outro
 | `infinityfs-macfuse` | Ponte para o `fuser` com a libfuse do macFUSE (só usada com a feature `macfuse` no macOS) |
 | `infinityfs-gui` | Interface gráfica (binário `infinityfs-gui`): backend Tauri em `src-tauri/`, frontend React + TypeScript em `src/` |
 
+## Instalando
+
+As [releases](https://github.com/charlesmmorais/infinityfs/releases) trazem pacotes prontos:
+
+| Sistema | Interface gráfica | Só a linha de comando |
+| --- | --- | --- |
+| Windows (x64) | `InfinityFS_<versão>_windows_x64-setup.exe` | `infinityfs-cli_<versão>_windows_x64.zip` |
+| Linux (x86_64) | `infinityfs_<versão>_amd64.deb` ou `InfinityFS_<versão>_x86_64.AppImage` | `infinityfs-cli_<versão>_linux_x86_64.tar.gz` |
+| macOS (Intel e Apple Silicon) | `InfinityFS_<versão>_macos_universal.dmg` | `infinityfs-cli_<versão>_macos_universal.tar.gz` |
+
+Para montar como unidade/pasta, instale também o [WinFsp](https://winfsp.dev/rel/) (Windows), o
+pacote `fuse3` (Linux) ou o [macFUSE](https://macfuse.github.io) (macOS). Sem eles todo o resto
+funciona; só a montagem fica indisponível. No macOS, veja também
+[como abrir o app não assinado](#instalando-no-macos-app-não-assinado).
+
 ## Compilando
 
 **Windows**. Requisitos: Rust 1.89+, Visual Studio Build Tools (C++) e **libclang**, usada para
@@ -118,12 +133,12 @@ cargo build --release      # binário em target/release/infinityfs
 ferramentas de linha de comando do Xcode (`xcode-select --install`):
 
 ```bash
-cargo build --release      # binário em target/release/infinityfs (sem montagem)
+cargo build --release                       # sem montagem; não precisa do macFUSE
+cargo build --release --features macfuse    # com montagem; exige o macFUSE para compilar
 ```
 
-Tudo funciona sem montar: CLI, interface gráfica, os quatro backends, sincronização, versões e
-lixeira. A montagem como pasta fica atrás da feature `macfuse`; veja
-[Pasta montada no macOS](#pasta-montada-no-macos-macfuse).
+Sem a feature `macfuse` tudo funciona menos a montagem: CLI, interface gráfica, os quatro
+backends, sincronização, versões e lixeira. Veja [Pasta montada no macOS](#pasta-montada-no-macos-macfuse).
 
 Para compilar sem a unidade virtual (dispensa a libclang), sem o Telegram ou sem S3/WebDAV, escolha
 as *features* (`telegram`, `http`, `mount`):
@@ -344,8 +359,9 @@ usuários (exige `user_allow_other` em `/etc/fuse.conf`).
 
 ### Pasta montada no macOS (macFUSE)
 
-O macOS não tem FUSE nativo. A montagem usa o [macFUSE](https://macfuse.github.io) e **não vem nos
-pacotes prontos** (o binário passaria a exigir o macFUSE até para abrir); compile-a você mesmo:
+O macOS não tem FUSE nativo. A montagem usa o [macFUSE](https://macfuse.github.io), que é
+**opcional**: os pacotes das releases ligam a libfuse de forma fraca, então abrem normalmente sem o
+macFUSE e só o **Montar** (ou `infinityfs mount`) pede para instalá-lo.
 
 1. Instale o macFUSE: `brew install --cask macfuse` (ou o instalador do site).
 2. Permita a extensão do sistema em **Ajustes do Sistema › Privacidade e Segurança** e reinicie. No
@@ -354,15 +370,18 @@ pacotes prontos** (o binário passaria a exigir o macFUSE até para abrir); comp
    *Segurança Reduzida* › *Permitir o gerenciamento de extensões de kernel pelo usuário*). Versões
    recentes do macFUSE no macOS 15.4+ também oferecem um modo sem extensão de kernel (FSKit); veja a
    documentação dele.
-3. Compile e monte:
+3. Monte pela interface (**Montar**) ou pela CLI:
 
 ```bash
-cargo build --release -p infinityfs-cli --features macfuse
 mkdir -p ~/InfinityFS
-target/release/infinityfs mount ~/InfinityFS
+infinityfs mount ~/InfinityFS
 ```
 
-A interface gráfica ganha o botão **Montar** com `npm run tauri build -- --bundles dmg --features macfuse`.
+Compilando você mesmo, use `--features macfuse` (CLI) ou
+`npm run tauri build -- --bundles dmg --features macfuse` (interface). Para o binário também abrir
+sem o macFUSE, ligue a libfuse de forma fraca como a release faz:
+`RUSTFLAGS="-C link-arg=-Wl,-weak-lfuse"`.
+
 A pasta aparece no Finder como **InfinityFS**, sem os arquivos `._*` do Finder (`noappledouble`).
 Valem as mesmas diferenças do Linux (permissões e dono não são guardados; nomes sem distinção de
 maiúsculas, como no APFS padrão).
@@ -373,13 +392,12 @@ com o nome `fuse`, e o FUSE-T instala `fuse-t.pc`: seria preciso um `fuse.pc` ap
 `libfuse-t` no `PKG_CONFIG_PATH`. **Não testado.**
 
 **Limitação:** na CI, a montagem no macOS só é compilada (com o macFUSE instalado): a extensão não
-pode ser aprovada num servidor de CI, então não há uma montagem de verdade como no Linux.
+pode ser aprovada num servidor de CI, então não há uma montagem de verdade como no Linux. A release
+confere que os pacotes abrem sem o macFUSE e que a montagem avisa que ele falta.
 
 ### Instalando no macOS (app não assinado)
 
-As [releases](https://github.com/charlesmmorais/infinityfs/releases) trazem
-`InfinityFS_<versão>_macos_universal.dmg` (Intel e Apple Silicon, sem montagem) e a CLI
-`infinityfs-cli_<versão>_macos_universal.tar.gz`. Eles **não são assinados nem notarizados pela
+O `.dmg` e a CLI do macOS das [releases](https://github.com/charlesmmorais/infinityfs/releases) **não são assinados nem notarizados pela
 Apple** (isso exige uma conta paga de desenvolvedor), então o Gatekeeper bloqueia a primeira
 abertura. Para abrir:
 
@@ -516,8 +534,9 @@ assinatura SigV4 e as regras do WebDAV) e, na CI, contra servidores reais (`rclo
 `INFINITYFS_TEST_WEBDAV="https://servidor/pasta|usuário|senha"` e
 `cargo test -p infinityfs-backends --test http_backends`.
 
-Cada tag `v*` dispara `.github/workflows/release.yml`, que gera o `.dmg` universal do macOS e a CLI
-universal e os anexa à release da tag.
+Cada tag `v*` dispara `.github/workflows/release.yml`, que gera os pacotes de Windows (NSIS), Linux
+(.deb e AppImage, compilados no Ubuntu 22.04 para rodar em distribuições mais novas) e macOS
+(.dmg universal), além da CLI de cada sistema, e os anexa à release da tag.
 
 ## Licença
 
