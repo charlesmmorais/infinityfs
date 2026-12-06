@@ -123,6 +123,16 @@ impl Inodes {
     }
 }
 
+// Trocar dois nomes de lugar e "whiteout" não são suportados; "não substituir" é.
+#[cfg(target_os = "linux")]
+const UNSUPPORTED_RENAME: RenameFlags = RenameFlags::RENAME_EXCHANGE.union(RenameFlags::RENAME_WHITEOUT);
+#[cfg(target_os = "linux")]
+const NOREPLACE: RenameFlags = RenameFlags::RENAME_NOREPLACE;
+#[cfg(target_os = "macos")]
+const UNSUPPORTED_RENAME: RenameFlags = RenameFlags::RENAME_SWAP;
+#[cfg(target_os = "macos")]
+const NOREPLACE: RenameFlags = RenameFlags::RENAME_EXCL;
+
 fn join(parent: &str, name: &OsStr) -> Result<String, Errno> {
     let name = name.to_str().ok_or(Errno::EINVAL)?;
     let p = if parent == "/" { format!("/{name}") } else { format!("{parent}/{name}") };
@@ -357,7 +367,7 @@ impl Filesystem for InfinityFuse {
         _owner: Option<Owner>,
         reply: ReplyEmpty,
     ) {
-        if flags.intersects(RenameFlags::RENAME_EXCHANGE | RenameFlags::RENAME_WHITEOUT) {
+        if flags.intersects(UNSUPPORTED_RENAME) {
             return reply.error(Errno::EINVAL);
         }
         let paths = self
@@ -368,7 +378,7 @@ impl Filesystem for InfinityFuse {
             Ok(v) => v,
             Err(e) => return reply.error(e),
         };
-        let replace = !flags.contains(RenameFlags::RENAME_NOREPLACE);
+        let replace = !flags.contains(NOREPLACE);
         tri!(reply, self.with_path(&src, |h| self.vfs.rename(h, &dst, replace)));
         self.inodes.lock().unwrap().rename(&src, &dst);
         reply.ok();

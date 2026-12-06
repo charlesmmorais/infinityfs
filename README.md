@@ -88,6 +88,7 @@ O backend nunca vê nomes de arquivos: o snapshot é cifrado como qualquer outro
 | `infinityfs-vfs` | Sistema de arquivos virtual: camada portátil (`Vfs`, testável sem WinFsp/FUSE) + adaptadores WinFsp (Windows) e FUSE (Linux; macOS com macFUSE) |
 | `infinityfs-app` | Lógica de aplicação compartilhada pela CLI e pela interface: criar/abrir repositórios, backend, cache, montagem, backup periódico, migração e sincronização |
 | `infinityfs-cli` | Binário `infinityfs` |
+| `infinityfs-macfuse` | Ponte para o `fuser` com a libfuse do macFUSE (só usada com a feature `macfuse` no macOS) |
 | `infinityfs-gui` | Interface gráfica (binário `infinityfs-gui`): backend Tauri em `src-tauri/`, frontend React + TypeScript em `src/` |
 
 ## Compilando
