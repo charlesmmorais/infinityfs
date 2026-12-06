@@ -219,6 +219,15 @@ impl Engine {
         Ok(Self::assemble(meta, backend, codec, chunk_size))
     }
 
+    /// Confere a senha de um repositório cifrado sem abri-lo (não conecta ao
+    /// backend). Em repositórios sem criptografia, qualquer senha serve.
+    pub fn check_passphrase(meta: &MetadataStore, passphrase: &str) -> Result<()> {
+        if let (Some(salt), Some(verifier)) = (meta.get_meta(META_SALT)?, meta.get_meta(META_VERIFIER)?) {
+            MasterKey::derive(passphrase, &salt)?.check_verifier(&verifier)?;
+        }
+        Ok(())
+    }
+
     fn assemble(meta: MetadataStore, backend: Box<dyn StorageBackend>, codec: ChunkCodec, chunk_size: usize) -> Self {
         Self {
             meta: Mutex::new(meta),

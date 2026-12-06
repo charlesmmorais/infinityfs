@@ -85,6 +85,8 @@ pub struct AppState {
     session: Mutex<Option<Arc<Session>>>,
     /// Canal para responder ao login do Telegram (código ou senha).
     pub login: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    /// Aviso do início automático para a interface mostrar.
+    pub notice: Mutex<Option<String>>,
 }
 
 impl AppState {

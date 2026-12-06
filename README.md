@@ -2,16 +2,18 @@
 
 Sistema de arquivos virtual, **criptografado** e **independente de provedor**, escrito em Rust.
 Os blocos podem ficar numa pasta/HD externo, no **Telegram**, em qualquer **S3** (AWS, Backblaze B2,
-Cloudflare R2, Wasabi, MinIO…) ou num servidor **WebDAV** (Nextcloud, ownCloud, NAS…) — e mudar de
+Cloudflare R2, Wasabi, MinIO…) ou num servidor **WebDAV** (Nextcloud, ownCloud, NAS…), e mudar de
 um para outro quando quiser.
 
-> **Status: v1.0.** **Quatro backends** (local, Telegram, S3, WebDAV) com migração entre eles,
+> **Status: v1.1.** **Quatro backends** (local, Telegram, S3, WebDAV) com migração entre eles,
 > **versionamento** (versões anteriores e lixeira), **sincronização de pastas** nos dois sentidos,
 > **interface gráfica** (Tauri + React) com navegador de arquivos e monitor de transferências,
 > linha de comando completa para **Windows, Linux e macOS**, montagem como unidade do Windows via
 > [WinFsp](https://winfsp.dev) ou como pasta no **Linux via FUSE** (e no **macOS via macFUSE**,
 > compilando com a feature `macfuse`), **backup cifrado do índice no backend** (com o backend e a
-> senha você reconstrói tudo) e **cache em disco + pré-busca**.
+> senha você reconstrói tudo) e **cache em disco + pré-busca**. Novo na 1.1: **login no Telegram
+> por QR Code**, **canal privado criado automaticamente**, ícone na **bandeja** e **início com o
+> sistema** já montando a unidade.
 
 ## Por que não usar só um "HD ilimitado no Telegram"?
 
@@ -56,7 +58,7 @@ leitura ──► cache em memória (blocos decifrados, 256 MiB)
                     └─► backend
 ```
 
-- O **cache em disco** guarda os blocos exatamente como vieram do backend — **cifrados** —, então
+- O **cache em disco** guarda os blocos exatamente como vieram do backend (**cifrados**), então
   não deixa conteúdo em claro no disco. Sobrevive a reinícios e é limitado por LRU.
   Uma cópia local corrompida é descartada e baixada de novo.
 - **Pré-busca**: quando um arquivo é lido em sequência (vídeo, cópia, `cat`), os próximos blocos
@@ -93,7 +95,7 @@ O backend nunca vê nomes de arquivos: o snapshot é cifrado como qualquer outro
 
 ## Compilando
 
-**Windows** — requisitos: Rust 1.89+, Visual Studio Build Tools (C++) e **libclang**, usada para
+**Windows**. Requisitos: Rust 1.89+, Visual Studio Build Tools (C++) e **libclang**, usada para
 gerar as ligações com o WinFsp. O Build Tools já traz a libclang; basta apontar para ela:
 
 ```powershell
@@ -104,7 +106,7 @@ cargo build --release      # CLI e bibliotecas (a interface gráfica é compilad
 O binário fica em `target\release\infinityfs.exe`. Ele abre normalmente sem o WinFsp instalado
 (a DLL é carregada sob demanda); só o comando `mount` exige o WinFsp.
 
-**Linux** — requisitos: Rust 1.89+, um compilador C (`build-essential`) e, para montar, o pacote
+**Linux**. Requisitos: Rust 1.89+, um compilador C (`build-essential`) e, para montar, o pacote
 `fuse3` (fornece o `fusermount3`; não é preciso a `libfuse-dev`):
 
 ```bash
@@ -112,7 +114,7 @@ sudo apt install build-essential fuse3
 cargo build --release      # binário em target/release/infinityfs
 ```
 
-**macOS** (11 Big Sur ou mais novo, Intel ou Apple Silicon) — requisitos: Rust 1.89+ e as
+**macOS** (11 Big Sur ou mais novo, Intel ou Apple Silicon). Requisitos: Rust 1.89+ e as
 ferramentas de linha de comando do Xcode (`xcode-select --install`):
 
 ```bash
@@ -151,7 +153,9 @@ Abra o **InfinityFS** (`infinityfs-gui`). A tela inicial lista os repositórios 
 **Adicionar existente**. Por ela você:
 
 - **cria repositórios** (pasta local/HD externo, Telegram, S3 ou WebDAV, com ou sem criptografia) e faz o
-  **login no Telegram** (telefone, código e senha de duas etapas) sem usar o terminal;
+  **login no Telegram** (por **QR Code** ou telefone e código, com a senha de duas etapas) sem
+  usar o terminal. No Telegram, o padrão é guardar os blocos num **canal privado novo** ("InfinityFS"
+  ou o nome que você escolher), criado sozinho na sua conta;
 - **abre** um repositório com a senha e navega pelos arquivos: enviar arquivos e pastas (botões ou
   **arrastando do Explorer**), baixar, criar pasta, renomear e apagar;
 - mostra as **versões** de um arquivo (duplo clique) para baixar ou restaurar uma delas, e recupera
@@ -161,11 +165,16 @@ Abra o **InfinityFS** (`infinityfs-gui`). A tela inicial lista os repositórios 
 - acompanha o **monitor de transferências**: velocidade de envio/recebimento em tempo real
   (gráfico dos últimos 90 s), envios e downloads em andamento com progresso e tempo restante, fila
   de envio, deduplicação, acertos de cache e o registro de eventos;
-- em **Manutenção**: verifica a integridade, ajusta a retenção de versões, libera espaço (GC), esvazia o cache em disco e envia
-  o backup do índice.
+- fica na **bandeja do sistema**: fechar a janela não desmonta a unidade. Em **Manutenção ›
+  Inicialização e bandeja** dá para **iniciar com o sistema** e abrir e montar um repositório sozinho
+  (a senha fica no Gerenciador de Credenciais do Windows / Keychain do macOS, nunca em arquivo; no
+  Linux, no keyring do kernel, até reiniciar);
+- em **Manutenção**: verifica a integridade, ajusta a retenção de versões, libera espaço (GC),
+  esvazia o cache em disco e envia o backup do índice.
 
-Ao fechar a janela com um repositório aberto, a interface desmonta a unidade, espera os envios
-pendentes (ou sai sem esperar — eles são retomados na próxima abertura) e envia o backup do
+Ao sair (**Sair** no menu da bandeja, ou fechar a janela com a opção de bandeja desligada) com um
+repositório aberto, a interface desmonta a unidade, espera os envios
+pendentes (ou sai sem esperar: eles são retomados na próxima abertura) e envia o backup do
 índice. Um repositório só pode estar aberto em um programa por vez (interface, `mount` ou um
 comando que altere o índice).
 
@@ -190,17 +199,25 @@ infinityfs info
 ```powershell
 $env:TG_API_ID = "123456"
 $env:TG_API_HASH = "abcdef..."
-infinityfs init --backend telegram --target me      # ou --target @meu_canal_privado
-infinityfs login --phone +5561999999999
+infinityfs init --backend telegram --target new     # cria o canal privado "InfinityFS"
+infinityfs login                                    # QR Code no terminal; ou --phone +5561999999999
 infinityfs put .\Projetos --dest /projetos
 ```
 
-`--target me` usa as *Mensagens Salvas*. Para manter os blocos fora do seu chat pessoal, use um
-**canal privado** (crie-o no app do Telegram, só com você como membro):
+`login` mostra um **QR Code**: no celular, abra o Telegram › Configurações › Dispositivos ›
+Conectar dispositivo e aponte a câmera (o código se renova sozinho). Sem câmera, use
+`login --phone +55…` para entrar pelo código enviado ao app. A verificação em duas etapas é pedida
+nos dois casos.
+
+`--target new` cria na sua conta um **canal privado** chamado "InfinityFS" (só você como membro,
+sem link público), no primeiro uso depois do login; `--target "new:Fotos da família"` escolhe outro
+nome. O id do canal criado fica gravado no repositório, então ele é criado uma vez só. Outros destinos:
+`--target me` (*Mensagens Salvas*), `--target @canal` ou o id de um canal/grupo que já existe:
 
 ```powershell
 infinityfs telegram-chats                          # lista seus canais e grupos, com o id de cada um
 infinityfs migrate --backend telegram --target=-1001234567890
+infinityfs migrate --backend telegram --target new # move para um canal privado novo
 ```
 
 Canais públicos (`@nome`) também funcionam, mas qualquer pessoa que achar o nome vê e baixa os
@@ -241,7 +258,7 @@ informe-as de novo.
 ### Versões e lixeira
 
 Quando um arquivo é **substituído** (por `put`, pela unidade montada, pela sincronização…) ou
-**apagado**, a versão anterior fica guardada — e como os blocos são endereçados pelo conteúdo, ela
+**apagado**, a versão anterior fica guardada. Como os blocos são endereçados pelo conteúdo, ela
 só custa os blocos que mudaram. Por padrão ficam as **10 versões** mais recentes de cada arquivo
 (`--keep 0` desliga), opcionalmente só as dos últimos *N* dias. Arquivos vazios e regravações com o
 mesmo conteúdo não geram versão. O histórico acompanha pastas renomeadas; o de um arquivo renomeado
@@ -275,12 +292,12 @@ A sincronização compara os dois lados com o estado da última execução (em `
 
 Arquivos locais só são relidos se o tamanho ou a data mudaram. O que a sincronização substitui ou
 apaga no repositório continua recuperável em versões e na lixeira. Em outro computador, o mesmo
-comando traz tudo e passa a sincronizar — o repositório funciona como uma pasta na nuvem, cifrada.
+comando traz tudo e passa a sincronizar: o repositório funciona como uma pasta na nuvem, cifrada.
 
 ### Mudando o destino (migração)
 
-`migrate` move o repositório para outro destino — outro chat do Telegram, outra pasta ou outro
-backend — copiando os blocos exatamente como estão (cifrados; não é preciso decifrar nada):
+`migrate` move o repositório para outro destino (outro chat do Telegram, outra pasta ou outro
+backend), copiando os blocos exatamente como estão (cifrados; não é preciso decifrar nada):
 
 ```powershell
 infinityfs migrate --backend telegram --target=-1001234567890   # Mensagens Salvas → canal privado
@@ -321,7 +338,7 @@ infinityfs mount ~/InfinityFS
 Funciona com qualquer programa (gerenciador de arquivos, `cp`, `rsync`, players de vídeo).
 **Ctrl+C** (ou `kill`/SIGTERM, útil com systemd) desmonta e espera os envios. Diferenças em relação
 a um sistema de arquivos Linux comum: nomes **não distinguem maiúsculas/minúsculas** (o índice é o
-mesmo do Windows), e permissões, dono, links e datas definidas com `touch` não são guardados — tudo
+mesmo do Windows), e permissões, dono, links e datas definidas com `touch` não são guardados: tudo
 aparece como do usuário que montou (`644`/`755`). Use `--allow-other` para dar acesso a outros
 usuários (exige `user_allow_other` em `/etc/fuse.conf`).
 
@@ -355,7 +372,7 @@ servidor NFS local) e compatível com a API da libfuse. O `fuser` procura a libf
 com o nome `fuse`, e o FUSE-T instala `fuse-t.pc`: seria preciso um `fuse.pc` apontando para a
 `libfuse-t` no `PKG_CONFIG_PATH`. **Não testado.**
 
-**Limitação:** na CI, a montagem no macOS só é compilada (com o macFUSE instalado) — a extensão não
+**Limitação:** na CI, a montagem no macOS só é compilada (com o macFUSE instalado): a extensão não
 pode ser aprovada num servidor de CI, então não há uma montagem de verdade como no Linux.
 
 ### Instalando no macOS (app não assinado)
@@ -403,7 +420,7 @@ infinityfs restore --backend webdav --url https://nuvem.exemplo.com/remote.php/d
 
 # Telegram: o primeiro comando salva a configuração; faça login e repita
 infinityfs restore --backend telegram --api-id 123456 --target me
-infinityfs login --phone +5561999999999
+infinityfs login
 infinityfs restore
 ```
 
@@ -415,7 +432,7 @@ Alterações feitas depois do último backup não estarão no índice restaurado
 | Comando | O que faz |
 | --- | --- |
 | `init` | Cria o repositório (backend, senha, tamanho de bloco, compressão) |
-| `login` | Autentica no Telegram e salva a sessão |
+| `login [--phone +55…]` | Autentica no Telegram (QR Code ou código) e salva a sessão |
 | `telegram-chats` | Lista seus canais e grupos (para usar um canal privado como destino) |
 | `migrate --backend … [--delete-old]` | Muda o destino dos blocos copiando tudo (retomável) |
 | `put <origens…> --dest /pasta` | Envia arquivos/pastas (blocos repetidos não são reenviados) |
@@ -438,7 +455,7 @@ Alterações feitas depois do último backup não estarão no índice restaurado
 A opção global `--no-backup` desliga o backup automático num comando.
 
 Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPDATA%\InfinityFS\default`),
-`INFINITYFS_PASSPHRASE` (evita o prompt de senha — cuidado em máquinas compartilhadas),
+`INFINITYFS_PASSPHRASE` (evita o prompt de senha; cuidado em máquinas compartilhadas),
 `TG_API_ID`, `TG_API_HASH`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`,
 `INFINITYFS_WEBDAV_USER`, `INFINITYFS_WEBDAV_PASSWORD`.
 
@@ -460,6 +477,9 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
   computador for compartilhado.
 - Na unidade virtual, permissões (NTFS ou Unix), atributos e datas definidos manualmente não são guardados.
 - Editar um arquivo grande pela unidade exige espaço livre local equivalente até ele ser enviado.
+- Com a abertura automática ligada, a senha do repositório fica no cofre do sistema (Gerenciador de
+  Credenciais do Windows / Keychain do macOS): quem usar a sua conta do computador abre o repositório
+  sem digitá-la. Desligue a opção em computadores compartilhados.
 - O Telegram não oferece SLA nem garantia de durabilidade, e contas podem sofrer limites ou bloqueios.
   **Não use como cópia única de nada importante.**
 - O uso deve respeitar os [Termos de Serviço](https://telegram.org/tos) e os termos da API do Telegram.
@@ -468,12 +488,13 @@ Variáveis de ambiente: `INFINITYFS_REPO` (pasta do repositório, padrão `%APPD
 
 | Versão | Entrega | Status |
 | --- | --- | --- |
-| v0.1 | Storage Engine — blocos, criptografia, deduplicação, SQLite, CLI, backends local e Telegram | ✅ |
+| v0.1 | Storage Engine: blocos, criptografia, deduplicação, SQLite, CLI, backends local e Telegram | ✅ |
 | v0.2 | Unidade virtual no Windows (WinFsp), pastas, leitura parcial com cache em memória, envio em segundo plano | ✅ |
 | v0.3 | Backup cifrado do índice no backend (automático, 3 snapshots) e reconstrução a partir dele | ✅ |
 | v0.4 | Cache em disco (cifrado), pré-busca para streaming, FUSE no Linux | ✅ |
 | v0.5 | Interface gráfica (Tauri + React) e monitor de transferências | ✅ |
 | v1.0 | Múltiplos backends (S3, WebDAV), sincronização e versionamento | ✅ |
+| v1.1 | Login no Telegram por QR Code, canal privado criado automaticamente, bandeja e início com o sistema | ✅ |
 
 ## Testes
 
@@ -486,7 +507,7 @@ A lógica da unidade virtual (`infinityfs-vfs/tests`) é testada sem WinFsp nem 
 Actions) roda os testes no Windows, no Linux e no macOS, compila a interface gráfica nos três
 sistemas (e, no macOS, também a montagem com o macFUSE instalado) e faz uma **montagem FUSE de verdade** no Linux
 (`scripts/fuse-smoke.sh`): copia, edita, renomeia e apaga arquivos pela pasta montada, remonta e
-confere o conteúdo — inclusive lendo só do cache em disco, com o backend fora do ar.
+confere o conteúdo, inclusive lendo só do cache em disco, com o backend fora do ar.
 
 Os backends S3 e WebDAV são testados contra um servidor falso embutido nos testes (que confere a
 assinatura SigV4 e as regras do WebDAV) e, na CI, contra servidores reais (`rclone serve s3` e

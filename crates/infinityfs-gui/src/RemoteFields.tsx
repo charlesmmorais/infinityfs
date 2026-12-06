@@ -104,7 +104,7 @@ export function S3Fields({ value, onChange, disabled }: { value: S3Spec; onChang
       {value.endpoint.trim() !== "" && (
         <label className="check">
           <input type="checkbox" disabled={disabled} checked={value.pathStyle} onChange={(e) => set({ pathStyle: e.target.checked })} />
-          Bucket no caminho da URL (servidor/bucket) — necessário no MinIO e aceito pela maioria
+          Bucket no caminho da URL (servidor/bucket): necessário no MinIO e aceito pela maioria
         </label>
       )}
       <p className="muted small">

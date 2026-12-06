@@ -225,6 +225,11 @@ pub struct CacheArgs {
 
 #[tauri::command]
 pub async fn open_repo(state: State<'_, AppState>, path: String, passphrase: Option<String>, cache: Option<CacheArgs>) -> CmdResult<()> {
+    open_inner(&state, path, passphrase, cache).await
+}
+
+/// Abre o repositório (comando da interface e início automático).
+pub async fn open_inner(state: &AppState, path: String, passphrase: Option<String>, cache: Option<CacheArgs>) -> CmdResult<()> {
     if state.has_session() {
         return Err(CmdError::new("error", "feche o repositório atual antes de abrir outro"));
     }
@@ -311,14 +316,17 @@ pub fn exit_app(app: AppHandle) {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LoginEvent {
-    /// `code`, `password`, `done` ou `error`.
+    /// `qr`, `code`, `password`, `done` ou `error`.
     stage: &'static str,
-    /// Dica da senha, nome da conta ou mensagem de erro.
+    /// QR Code (SVG), dica da senha, nome da conta ou mensagem de erro.
     detail: Option<String>,
+    /// Quando o QR Code expira (segundos Unix).
+    expires: Option<i64>,
 }
 
-/// Inicia o login; o progresso chega pelo evento `telegram-login` e as
-/// respostas (código, senha) vão por [`telegram_login_answer`].
+/// Inicia o login (por QR Code se `phone` vier vazio); o progresso chega pelo
+/// evento `telegram-login` e as respostas (código, senha) vão por
+/// [`telegram_login_answer`]. [`telegram_login_cancel`] interrompe o QR Code.
 #[tauri::command]
 pub async fn telegram_login_start(
     app: AppHandle,
@@ -334,24 +342,38 @@ pub async fn telegram_login_start(
         *state.login.lock().unwrap() = Some(tx);
         let rx = std::sync::Mutex::new(rx);
         tauri::async_runtime::spawn(async move {
-            let emit = |stage, detail| {
-                let _ = app.emit("telegram-login", LoginEvent { stage, detail });
+            let emit = |stage, detail, expires| {
+                let _ = app.emit("telegram-login", LoginEvent { stage, detail, expires });
             };
             let ask = |stage, detail| -> String {
-                emit(stage, detail);
+                emit(stage, detail, None);
                 tokio::task::block_in_place(|| rx.lock().unwrap().recv().unwrap_or_default())
             };
+            // O login foi cancelado (ou outro começou) quando o remetente some.
+            let cancelled = || matches!(rx.lock().unwrap().try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
             let r: anyhow::Result<String> = async {
                 let tg = infinityfs_app::telegram_for(Path::new(&repo), api_id).await?;
                 if tg.is_authorized().await? {
                     return Ok("(sessão já ativa)".into());
                 }
-                Ok(tg.login(&phone, &api_hash, || ask("code", None), |hint| ask("password", hint.map(str::to_owned))).await?)
+                let ask_password = |hint: Option<&str>| ask("password", hint.map(str::to_owned));
+                if phone.trim().is_empty() {
+                    let show = |url: &str, expires: i64| match infinityfs_app::qr_svg(url) {
+                        Ok(svg) => emit("qr", Some(svg), Some(expires)),
+                        Err(e) => emit("error", Some(format!("não foi possível gerar o QR Code: {e}")), None),
+                    };
+                    Ok(tg.login_qr(&api_hash, show, ask_password, cancelled).await?)
+                } else {
+                    Ok(tg.login(&phone, &api_hash, || ask("code", None), ask_password).await?)
+                }
             }
             .await;
+            if cancelled() {
+                return;
+            }
             match r {
-                Ok(who) => emit("done", Some(who)),
-                Err(e) => emit("error", Some(format!("{e:#}"))),
+                Ok(who) => emit("done", Some(who), None),
+                Err(e) => emit("error", Some(format!("{e:#}")), None),
             }
         });
         Ok(())
@@ -795,6 +817,11 @@ pub fn mount_points() -> MountPoints {
 
 #[tauri::command]
 pub async fn mount(state: State<'_, AppState>, mount_point: String) -> CmdResult<String> {
+    mount_inner(&state, mount_point)
+}
+
+/// Monta o repositório aberto (comando da interface e início automático).
+pub fn mount_inner(state: &AppState, mount_point: String) -> CmdResult<String> {
     #[cfg(feature = "mount")]
     {
         let s = state.current()?;

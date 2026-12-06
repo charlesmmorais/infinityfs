@@ -134,7 +134,10 @@ impl BackendConfig {
     pub fn location(&self) -> String {
         match self {
             BackendConfig::Local { path } => path.display().to_string(),
-            BackendConfig::Telegram { target, .. } => target.clone(),
+            BackendConfig::Telegram { target, .. } => match new_channel_name(target) {
+                Some(name) => format!("canal novo “{name}” (criado no primeiro uso)"),
+                None => target.clone(),
+            },
             BackendConfig::S3(s) => s.location(),
             BackendConfig::WebDav(w) => w.url.clone(),
         }
@@ -302,6 +305,13 @@ pub async fn build_backend(repo: &Path, cfg: &BackendConfig, connect: bool) -> R
                     return Err(TelegramNotAuthorized.into());
                 }
                 tg.resolve_target().await?;
+                // Destino `new`: o canal acabou de ser criado; grava o id para
+                // não criar outro na próxima vez.
+                let resolved = tg.target().as_config();
+                if &resolved != target {
+                    let cfg = BackendConfig::Telegram { api_id: *api_id, target: resolved };
+                    write_backend_config(&open_meta(repo)?, &cfg)?;
+                }
             }
             Box::new(tg)
         }
@@ -341,6 +351,45 @@ pub async fn probe_backend(cfg: &BackendConfig, backend: &dyn StorageBackend) ->
     }
     backend.delete(&r).await?;
     Ok(())
+}
+
+/// QR Code do login do Telegram em SVG (para a interface gráfica).
+#[cfg(feature = "telegram")]
+pub fn qr_svg(url: &str) -> Result<String> {
+    use qrcode::render::svg;
+    let code = qrcode::QrCode::new(url.as_bytes())?;
+    Ok(code.render::<svg::Color>().min_dimensions(220, 220).quiet_zone(true).build())
+}
+
+/// QR Code do login do Telegram para o terminal (meio bloco por módulo).
+/// Pensado para fundo escuro, o padrão do Windows Terminal: os módulos escuros
+/// são o próprio fundo e a margem é desenhada em branco.
+#[cfg(feature = "telegram")]
+pub fn qr_text(url: &str) -> Result<String> {
+    use qrcode::render::unicode::Dense1x2;
+    let code = qrcode::QrCode::new(url.as_bytes())?;
+    Ok(code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).quiet_zone(true).build())
+}
+
+/// Nome do canal a criar, se o destino do Telegram for `new`/`new:Nome`.
+fn new_channel_name(target: &str) -> Option<String> {
+    #[cfg(feature = "telegram")]
+    if let infinityfs_backends::TelegramTarget::New(name) = infinityfs_backends::TelegramTarget::parse(target) {
+        return Some(name);
+    }
+    let _ = target;
+    None
+}
+
+/// Cria um canal privado com a sessão do repositório (que precisa estar
+/// logada) e devolve o id dele (`-100…`), para usar como destino.
+#[cfg(feature = "telegram")]
+pub async fn create_telegram_channel(repo: &Path, api_id: Option<i32>, name: &str) -> Result<i64> {
+    let tg = telegram_for(repo, api_id).await?;
+    if !tg.is_authorized().await? {
+        return Err(TelegramNotAuthorized.into());
+    }
+    Ok(tg.create_channel(name).await?)
 }
 
 /// Conecta ao Telegram com a sessão do repositório (sem exigir login).
@@ -403,6 +452,16 @@ pub async fn open_engine(repo: &Path, passphrase: impl FnOnce() -> Result<String
     let backend = build_backend(repo, &cfg, true).await?;
     let pass = if Engine::is_encrypted(&meta)? { Some(passphrase()?) } else { None };
     Ok(Engine::open(meta, backend, pass.as_deref())?)
+}
+
+/// O repositório é cifrado (pede senha para abrir)?
+pub fn is_encrypted(repo: &Path) -> Result<bool> {
+    Ok(Engine::is_encrypted(&open_meta(repo)?)?)
+}
+
+/// Confere a senha do repositório sem abri-lo nem conectar ao backend.
+pub fn check_passphrase(repo: &Path, passphrase: &str) -> Result<()> {
+    Ok(Engine::check_passphrase(&open_meta(repo)?, passphrase)?)
 }
 
 /// Ajustes de cache e pré-busca.
@@ -504,6 +563,22 @@ pub fn human(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "telegram")]
+    #[test]
+    fn qr_code_rendering() {
+        let url = infinityfs_backends::qr_login_url(&[7u8; 32]);
+        let svg = qr_svg(&url).unwrap();
+        assert!(svg.contains("<svg") && svg.contains("</svg>"));
+        let text = qr_text(&url).unwrap();
+        // Código de 32 bytes em base64 cabe num QR versão 4+ (33+ módulos): meia
+        // linha por módulo, mais a margem.
+        assert!(text.lines().count() >= 18, "{text}");
+        if std::env::var_os("SHOW_QR").is_some() {
+            println!("{url}
+{text}");
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn create_open_and_summarize_local_repo() {

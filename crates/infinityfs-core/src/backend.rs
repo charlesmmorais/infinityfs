@@ -1,7 +1,7 @@
 //! Abstração de provedor de armazenamento.
 //!
 //! O motor só conhece este trait. Telegram, disco local, S3 ou WebDAV são
-//! apenas implementações diferentes — se um provedor mudar suas políticas,
+//! apenas implementações diferentes: se um provedor mudar suas políticas,
 //! basta trocar o backend.
 
 use async_trait::async_trait;

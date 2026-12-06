@@ -1,9 +1,9 @@
 //! Sistema de arquivos virtual do InfinityFS.
 //!
-//! * [`vfs`] — lógica portátil (pastas, leitura aleatória com cache, escrita
+//! * [`vfs`]: lógica portátil (pastas, leitura aleatória com cache, escrita
 //!   via arquivo de preparo e envio em segundo plano).
-//! * `winfsp_fs` — adaptador para montar como unidade no Windows (WinFsp).
-//! * `fuse_fs` — adaptador para montar como pasta no Linux (FUSE) ou no macOS
+//! * `winfsp_fs`: adaptador para montar como unidade no Windows (WinFsp).
+//! * `fuse_fs`: adaptador para montar como pasta no Linux (FUSE) ou no macOS
 //!   (macFUSE, feature `macfuse`).
 
 pub mod vfs;

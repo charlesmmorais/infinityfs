@@ -88,6 +88,15 @@ export default function App() {
     };
   }, [toast]);
 
+  // Avisos do início automático (ex.: não conseguiu montar a unidade).
+  useEffect(() => {
+    const id = setInterval(async () => {
+      const notice = await api.takeNotice().catch(() => null);
+      if (notice) toast("error", notice);
+    }, 2000);
+    return () => clearInterval(id);
+  }, [toast]);
+
   if (!status) {
     return (
       <div className="center-screen">

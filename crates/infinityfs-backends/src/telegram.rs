@@ -1,6 +1,6 @@
 //! Backend Telegram (MTProto via `grammers`).
 //!
-//! Cada bloco vira um documento enviado para um chat de destino — por padrão
+//! Cada bloco vira um documento enviado para um chat de destino: por padrão
 //! as "Mensagens Salvas" da própria conta, ou um canal/grupo, público (`@nome`)
 //! ou privado (pelo id, ex.: `-1001234567890`; veja [`TelegramBackend::list_chats`]).
 //! A referência guardada nos metadados é o id da mensagem.
@@ -14,7 +14,11 @@ use async_trait::async_trait;
 use grammers_client::message::InputMessage;
 use grammers_client::session::types::PeerRef;
 use grammers_client::peer::Peer;
-use grammers_client::{Client, SenderPool, SignInError};
+use grammers_client::client::PasswordToken;
+use grammers_client::sender::SenderPoolHandle;
+use grammers_client::session::types::PeerInfo;
+use grammers_client::session::Session;
+use grammers_client::{tl, Client, SenderPool, SignInError};
 
 use crate::telegram_session::FileSession;
 use infinityfs_core::{BackendRef, Error, Result, StorageBackend};
@@ -38,13 +42,26 @@ pub enum Target {
     /// Canal ou grupo (inclusive privado) pelo id no formato da Bot API
     /// (canais e supergrupos começam com `-100`).
     Chat(i64),
+    /// Canal privado a criar, com este nome, no primeiro uso após o login
+    /// (depois disso o destino passa a ser o id dele).
+    New(String),
 }
 
+/// Nome do canal criado por `new` sem nome.
+pub const DEFAULT_CHANNEL_NAME: &str = "InfinityFS";
+
 impl Target {
-    /// `me` (Mensagens Salvas), `@nome`/`nome`, ou um id numérico (`-100…`,
-    /// opcionalmente com o prefixo `id:`).
+    /// `me` (Mensagens Salvas), `@nome`/`nome`, um id numérico (`-100…`,
+    /// opcionalmente com o prefixo `id:`) ou `new`/`new:Nome` (canal privado
+    /// novo; sem nome, "InfinityFS").
     pub fn parse(s: &str) -> Self {
         let s = s.trim();
+        if s.eq_ignore_ascii_case("new") {
+            return Target::New(DEFAULT_CHANNEL_NAME.into());
+        }
+        if let Some(name) = s.get(..4).filter(|p| p.eq_ignore_ascii_case("new:")).map(|_| s[4..].trim()) {
+            return Target::New(if name.is_empty() { DEFAULT_CHANNEL_NAME } else { name }.chars().take(128).collect());
+        }
         let id = s.strip_prefix("id:").unwrap_or(s);
         if let Ok(id) = id.parse::<i64>() {
             return Target::Chat(id);
@@ -60,8 +77,27 @@ impl Target {
             Target::SavedMessages => "me".into(),
             Target::Username(u) => format!("@{u}"),
             Target::Chat(id) => id.to_string(),
+            Target::New(name) => format!("new:{name}"),
         }
     }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Link que o app do Telegram reconhece ao escanear o QR Code de login.
+pub fn qr_login_url(token: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::from("tg://login?token=");
+    for chunk in token.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..=chunk.len() {
+            out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
 }
 
 /// Um canal ou grupo da conta, para escolher o destino.
@@ -82,6 +118,9 @@ pub struct ChatHandle(PeerRef);
 
 pub struct TelegramBackend {
     client: Client,
+    session: Arc<FileSession>,
+    pool: SenderPoolHandle,
+    api_id: i32,
     runner: JoinHandle<()>,
     peer: Option<PeerRef>,
     target: Target,
@@ -93,9 +132,10 @@ impl TelegramBackend {
     pub async fn connect(session_file: &Path, api_id: i32, target: Target) -> Result<Self> {
         let session = Arc::new(FileSession::open(session_file).map_err(backend_err)?);
         let SenderPool { runner, handle, .. } = SenderPool::new(Arc::clone(&session), api_id);
+        let pool = handle.thin.clone();
         let client = Client::new(handle);
         let runner = tokio::spawn(runner.run());
-        Ok(Self { client, runner, peer: None, target })
+        Ok(Self { client, session, pool, api_id, runner, peer: None, target })
     }
 
     pub async fn is_authorized(&self) -> Result<bool> {
@@ -125,18 +165,150 @@ impl TelegramBackend {
         Ok(user.username().map(|u| format!("@{u}")).unwrap_or_else(|| user.full_name()))
     }
 
+    /// Login por QR Code (como em "Configurações › Dispositivos › Conectar
+    /// dispositivo" no app do Telegram).
+    ///
+    /// `show_qr` recebe o link `tg://login?token=…` a desenhar como QR Code e o
+    /// instante (Unix) em que ele expira; é chamado de novo quando o código é
+    /// renovado. `ask_password` é chamado se a conta tiver verificação em duas
+    /// etapas. Retorna quando o login termina ou quando `cancelled` der `true`.
+    pub async fn login_qr(
+        &self,
+        api_hash: &str,
+        mut show_qr: impl FnMut(&str, i64),
+        ask_password: impl FnOnce(Option<&str>) -> String,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<String> {
+        let export = tl::functions::auth::ExportLoginToken {
+            api_id: self.api_id,
+            api_hash: api_hash.to_owned(),
+            except_ids: Vec::new(),
+        };
+        // Expiração do código mostrado. Cada pedido gera um código novo, mas os
+        // anteriores continuam valendo até expirar: só trocamos o QR perto do fim,
+        // para ele não mudar enquanto a pessoa aponta a câmera.
+        let mut shown_until: Option<i64> = None;
+        loop {
+            if cancelled() {
+                return Err(backend_err("login cancelado"));
+            }
+            let result = match self.client.invoke(&export).await {
+                Ok(r) => r,
+                Err(e) if e.is("SESSION_PASSWORD_NEEDED") => return self.qr_password(ask_password).await,
+                Err(e) => return Err(backend_err(e)),
+            };
+            match result {
+                tl::enums::auth::LoginToken::Token(t) => {
+                    let now = unix_now();
+                    if shown_until.is_none_or(|until| until - now <= 5) {
+                        show_qr(&qr_login_url(&t.token), i64::from(t.expires));
+                        shown_until = Some(i64::from(t.expires));
+                    }
+                }
+                tl::enums::auth::LoginToken::MigrateTo(m) => {
+                    // A conta fica em outro datacenter: continua o login lá.
+                    let old = self.session.home_dc_id().map_err(backend_err)?;
+                    self.pool.disconnect_from_dc(old);
+                    self.session.set_home_dc_id(m.dc_id).await.map_err(backend_err)?;
+                    match self.client.invoke(&tl::functions::auth::ImportLoginToken { token: m.token }).await {
+                        Ok(tl::enums::auth::LoginToken::Success(s)) => return self.qr_success(s.authorization).await,
+                        Ok(_) => {}
+                        Err(e) if e.is("SESSION_PASSWORD_NEEDED") => return self.qr_password(ask_password).await,
+                        Err(e) => return Err(backend_err(e)),
+                    }
+                }
+                tl::enums::auth::LoginToken::Success(s) => return self.qr_success(s.authorization).await,
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    }
+
+    async fn qr_password(&self, ask_password: impl FnOnce(Option<&str>) -> String) -> Result<String> {
+        let info: tl::types::account::Password =
+            self.client.invoke(&tl::functions::account::GetPassword {}).await.map_err(backend_err)?.into();
+        let token = PasswordToken::new(info);
+        let password = ask_password(token.hint());
+        let user = self.client.check_password(token, password.trim()).await.map_err(|e| match e {
+            SignInError::InvalidPassword(_) => backend_err("senha da verificação em duas etapas incorreta"),
+            e => backend_err(e),
+        })?;
+        Ok(user.username().map(|u| format!("@{u}")).unwrap_or_else(|| user.full_name()))
+    }
+
+    /// Conclui o login: guarda na sessão a referência da própria conta, como o
+    /// login por telefone do grammers faz.
+    async fn qr_success(&self, auth: tl::enums::auth::Authorization) -> Result<String> {
+        if let tl::enums::auth::Authorization::SignUpRequired(_) = auth {
+            return Err(backend_err("este número não tem conta no Telegram"));
+        }
+        let me = self.client.get_me().await.map_err(backend_err)?;
+        if let Some(r) = me.to_ref().await.map_err(backend_err)? {
+            self.session
+                .cache_peer(PeerInfo::User {
+                    id: r.id.bare_id_unchecked(),
+                    auth: Some(r.auth),
+                    bot: Some(false),
+                    is_self: Some(true),
+                })
+                .await
+                .map_err(backend_err)?;
+        }
+        Ok(me.username().map(|u| format!("@{u}")).unwrap_or_else(|| me.full_name()))
+    }
+
     /// Resolve o chat de destino. Precisa ser chamado (uma vez) após o login.
+    /// Com destino `new`, cria o canal agora: depois disso [`target`](Self::target)
+    /// passa a ser o id dele, que quem chama deve gravar na configuração.
     pub async fn resolve_target(&mut self) -> Result<()> {
+        if let Target::New(name) = &self.target {
+            self.target = Target::Chat(self.create_channel(name).await?);
+        }
         let target = self.target.clone();
         self.peer = Some(self.resolve(&target).await?);
         Ok(())
+    }
+
+    /// Cria um canal privado (sem nome público, só com a própria conta) e
+    /// devolve o id dele no formato da Bot API (`-100…`).
+    pub async fn create_channel(&self, title: &str) -> Result<i64> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(backend_err("o nome do canal não pode ficar vazio"));
+        }
+        let updates = self
+            .client
+            .invoke(&tl::functions::channels::CreateChannel {
+                broadcast: true,
+                megagroup: false,
+                for_import: false,
+                forum: false,
+                title: title.chars().take(128).collect(),
+                about: "Blocos cifrados do InfinityFS. Não apague as mensagens deste canal.".into(),
+                geo_point: None,
+                address: None,
+                ttl_period: None,
+            })
+            .await
+            .map_err(backend_err)?;
+        let chats = match updates {
+            tl::enums::Updates::Updates(u) => u.chats,
+            tl::enums::Updates::Combined(u) => u.chats,
+            _ => Vec::new(),
+        };
+        chats
+            .into_iter()
+            .find_map(|c| match c {
+                tl::enums::Chat::Channel(c) => Some(-1_000_000_000_000 - c.id),
+                _ => None,
+            })
+            .ok_or_else(|| backend_err("o Telegram não devolveu o canal criado"))
     }
 
     async fn resolve(&self, target: &Target) -> Result<PeerRef> {
         Ok(match target {
             // A referência genérica "eu" (InputPeerSelf) serve para enviar, mas o
             // grammers descarta, em `get_messages_by_id`, mensagens cujo chat não
-            // é exatamente o pedido — e elas voltam com o id real do usuário.
+            // é exatamente o pedido, e elas voltam com o id real do usuário.
             // Por isso usamos a referência real da conta.
             Target::SavedMessages => {
                 let me = self.client.get_me().await.map_err(backend_err)?;
@@ -156,6 +328,9 @@ impl TelegramBackend {
                     .await
                     .map_err(backend_err)?
                     .ok_or_else(|| backend_err(format!("sem acesso ao chat @{name}")))?
+            }
+            Target::New(name) => {
+                return Err(backend_err(format!("o canal \"{name}\" ainda não foi criado (use create_channel)")));
             }
             // Chats privados não têm nome público: procura entre as conversas da conta.
             Target::Chat(id) => {
@@ -321,7 +496,7 @@ impl StorageBackend for TelegramBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::Target;
+    use super::{qr_login_url, Target};
 
     #[test]
     fn target_parsing() {
@@ -331,8 +506,21 @@ mod tests {
         assert_eq!(Target::parse("canal"), Target::Username("canal".into()));
         assert_eq!(Target::parse("-1001234567890"), Target::Chat(-1001234567890));
         assert_eq!(Target::parse("id:-1001234567890"), Target::Chat(-1001234567890));
-        for t in ["me", "@canal", "-1001234567890"] {
+        assert_eq!(Target::parse("new"), Target::New("InfinityFS".into()));
+        assert_eq!(Target::parse("NEW:"), Target::New("InfinityFS".into()));
+        assert_eq!(Target::parse("new: Fotos da família "), Target::New("Fotos da família".into()));
+        assert_eq!(Target::parse("newsletter"), Target::Username("newsletter".into()));
+        for t in ["me", "@canal", "-1001234567890", "new:Fotos"] {
             assert_eq!(Target::parse(&Target::parse(t).as_config()), Target::parse(t));
         }
+    }
+
+    #[test]
+    fn qr_url_is_base64url_without_padding() {
+        assert_eq!(qr_login_url(b""), "tg://login?token=");
+        assert_eq!(qr_login_url(b"f"), "tg://login?token=Zg");
+        assert_eq!(qr_login_url(b"fo"), "tg://login?token=Zm8");
+        assert_eq!(qr_login_url(b"foo"), "tg://login?token=Zm9v");
+        assert_eq!(qr_login_url(&[0xfb, 0xff, 0xfe]), "tg://login?token=-__-");
     }
 }

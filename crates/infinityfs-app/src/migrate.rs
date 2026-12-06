@@ -91,6 +91,31 @@ pub async fn migrate(
         std::fs::create_dir_all(path).map_err(|e| anyhow!("não foi possível criar {}: {e}", path.display()))?;
     }
 
+    // Destino `new`: cria o canal agora e migra para o id dele (assim uma
+    // migração interrompida e retomada não cria um segundo canal).
+    #[cfg(feature = "telegram")]
+    let created;
+    #[cfg(feature = "telegram")]
+    let new_cfg = match new_cfg {
+        BackendConfig::Telegram { api_id, target } => match infinityfs_backends::TelegramTarget::parse(target) {
+            infinityfs_backends::TelegramTarget::New(name) => {
+                // Uma migração para um chat do Telegram interrompida: retoma
+                // nele (é o canal criado da vez anterior).
+                let pending = open_meta(repo)?
+                    .migration_dest()?
+                    .and_then(|d| d.strip_prefix("telegram:").and_then(|id| id.parse::<i64>().ok()));
+                let id = match pending {
+                    Some(id) => id,
+                    None => crate::create_telegram_channel(repo, Some(*api_id), &name).await?,
+                };
+                created = BackendConfig::Telegram { api_id: *api_id, target: id.to_string() };
+                &created
+            }
+            _ => new_cfg,
+        },
+        _ => new_cfg,
+    };
+
     let mut meta = open_meta(repo)?;
     let old_cfg = read_backend_config(&meta)?;
     let dest = describe(new_cfg)?;

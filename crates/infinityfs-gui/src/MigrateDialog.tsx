@@ -25,6 +25,7 @@ export default function MigrateDialog(props: {
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [loadingChats, setLoadingChats] = useState(false);
   const [target, setTarget] = useState<string>("");
+  const [newChannel, setNewChannel] = useState("InfinityFS");
   const [path, setPath] = useState("");
   const [pass, setPass] = useState("");
   const [deleteOld, setDeleteOld] = useState(false);
@@ -125,7 +126,7 @@ export default function MigrateDialog(props: {
 
   return (
     <Modal
-      title={`Mudar destino — ${repo.name}`}
+      title={`Mudar destino: ${repo.name}`}
       wide
       onClose={running ? undefined : () => props.onClose(false)}
       footer={
@@ -141,7 +142,7 @@ export default function MigrateDialog(props: {
       }
     >
       <p className="muted small">
-        Atual: {backendLabel(repo.backend)} — {current === "me" ? "Mensagens Salvas" : current}
+        Atual: {backendLabel(repo.backend)}, {current === "me" ? "Mensagens Salvas" : current}
       </p>
       <div className="segmented">
         <button className={kind === "telegram" ? "on" : ""} disabled={running} onClick={() => setKind("telegram")}>
@@ -172,8 +173,8 @@ export default function MigrateDialog(props: {
             </div>
           )}
           <p className="muted small">
-            Crie um <strong>canal privado</strong> no app do Telegram (só você como membro) e escolha-o abaixo. Ele não aparece
-            na busca e ninguém mais tem acesso; os blocos continuam cifrados.
+            Escolha um <strong>canal privado</strong> seu ou crie um novo aqui (só você como membro, sem link público).
+            Ele não aparece na busca e ninguém mais tem acesso; os blocos continuam cifrados.
           </p>
           {loadingChats ? (
             <p>
@@ -182,6 +183,25 @@ export default function MigrateDialog(props: {
           ) : (
             chats && (
               <div className="chat-list">
+                <label className="check">
+                  <input
+                    type="radio"
+                    name="chat"
+                    checked={target.startsWith("new:")}
+                    onChange={() => setTarget(`new:${newChannel.trim() || "InfinityFS"}`)}
+                  />
+                  <span className="grow">Criar canal privado novo</span>
+                  <input
+                    className="inline-name"
+                    value={newChannel}
+                    maxLength={128}
+                    aria-label="Nome do canal novo"
+                    onChange={(e) => {
+                      setNewChannel(e.target.value);
+                      setTarget(`new:${e.target.value.trim() || "InfinityFS"}`);
+                    }}
+                  />
+                </label>
                 <label className="check">
                   <input type="radio" name="chat" checked={target === "me"} onChange={() => setTarget("me")} />
                   Mensagens Salvas
