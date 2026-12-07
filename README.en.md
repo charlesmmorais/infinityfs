@@ -28,7 +28,7 @@ command line.
   provider only sees opaque chunks with random-looking names.
 - **Four backends**, with **migration** between them without decrypting anything: local
   folder/external drive, Telegram (private channel created automatically), S3 and WebDAV.
-- **Deduplication and compression**: repeated chunks are uploaded only once; zstd before encryption.
+- **Deduplication and compression**: chunk boundaries are set by the content (FastCDC), so editing a large file re-uploads only the changed part; repeated chunks are uploaded only once; zstd before encryption.
 - **Virtual drive**: WinFsp on Windows, FUSE on Linux, macFUSE on macOS. Writes land on local disk
   immediately and are uploaded in the background, resumed if the program crashes.
 - **On-demand reads** with a memory cache, an (encrypted) disk cache and read-ahead for video.
@@ -113,12 +113,18 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    F["file"] --> C["32 MiB chunks<br/>(configurable)"]
+    F["file"] --> C["2 to 32 MiB chunks<br/>(content-defined)"]
     C --> H["SHA-256"]
     H -->|already in the index| D["reference only<br/>(deduplication)"]
     H -->|new| Z["zstd"] --> E["AES-256-GCM"] --> B[("backend")]
     H --> I[("SQLite index<br/>file → chunks")]
 ```
+
+Chunks are cut by content (**FastCDC**): a cut point depends only on the last 64 bytes read, so
+inserting or deleting data in the middle of a file changes only the chunks around that spot, and the
+rest stay identical and are deduplicated. With the default of 32 MiB (`init --chunk-mib`), chunks are
+2 to 32 MiB, about 8 MiB on average. Repositories created by earlier versions keep fixed 32 MiB
+chunks, and `init --fixed-chunks` also creates one like that.
 
 Each chunk on the backend has the format `"IFS1" | flags | nonce(12) | ciphertext+tag`. The remote
 name is `HMAC-SHA256(subkey, SHA-256 of the content)`, and that name is also the GCM AAD: swapping

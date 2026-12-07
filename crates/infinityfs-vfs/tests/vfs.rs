@@ -23,7 +23,7 @@ fn engine(root: &std::path::Path, init: bool) -> Arc<Engine> {
     let meta = MetadataStore::open(&root.join("index.db")).unwrap();
     let backend = Box::new(LocalBackend::new(root.join("blocks")).unwrap());
     let e = if init {
-        Engine::init(meta, backend, Some(PASS), EngineOptions { chunk_size: 100, compression_level: Some(1) }).unwrap()
+        Engine::init(meta, backend, Some(PASS), EngineOptions { chunk_size: 100, chunker: infinityfs_core::Chunker::Fixed, compression_level: Some(1) }).unwrap()
     } else {
         Engine::open(meta, backend, Some(PASS)).unwrap()
     };

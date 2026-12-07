@@ -14,7 +14,7 @@ use infinityfs_app::{
 use infinityfs_app::SESSION_FILE;
 use infinityfs_core::engine::DEFAULT_CHUNK_SIZE;
 use infinityfs_core::{
-    normalize_path, restore_index, BackupOutcome, Engine, EngineOptions, Error as CoreError, MetadataStore, RepoLock,
+    normalize_path, restore_index, BackupOutcome, Chunker, Engine, EngineOptions, Error as CoreError, MetadataStore, RepoLock,
     StorageBackend, VersionPolicy,
 };
 
@@ -141,9 +141,13 @@ enum Cmd {
         backend: BackendKind,
         #[command(flatten)]
         at: BackendArgs,
-        /// Tamanho dos blocos em MiB.
+        /// Tamanho máximo dos blocos em MiB (com --fixed-chunks, o tamanho exato).
         #[arg(long, default_value_t = (DEFAULT_CHUNK_SIZE / 1024 / 1024) as u32)]
         chunk_mib: u32,
+        /// Blocos de tamanho fixo, em vez do corte pelo conteúdo (FastCDC).
+        /// Deduplica bem menos quando um arquivo é editado.
+        #[arg(long)]
+        fixed_chunks: bool,
         /// Nível de compressão zstd (1–22) ou 0 para desativar.
         #[arg(long, default_value_t = 3)]
         compression: i32,
@@ -324,7 +328,7 @@ async fn run(cli: Cli) -> Result<()> {
     let repo = cli.repo.unwrap_or_else(default_repo);
     let backup = !cli.no_backup;
     match cli.cmd {
-        Cmd::Init { backend, at, chunk_mib, compression, no_encryption } => {
+        Cmd::Init { backend, at, chunk_mib, fixed_chunks, compression, no_encryption } => {
             if infinityfs_app::summarize(&repo).is_ok_and(|s| s.initialized) {
                 bail!("já existe um repositório em {}", repo.display());
             }
@@ -337,15 +341,16 @@ async fn run(cli: Cli) -> Result<()> {
             };
             let opts = EngineOptions {
                 chunk_size: chunk_mib as usize * 1024 * 1024,
+                chunker: if fixed_chunks { Chunker::Fixed } else { Chunker::FastCdc },
                 compression_level: (compression > 0).then_some(compression),
             };
             let engine = infinityfs_app::create_repo(&repo, &cfg, passphrase.as_deref(), opts).await?;
             println!(
-                "Repositório criado em {} (backend: {}, criptografia: {}, blocos de {} MiB)",
+                "Repositório criado em {} (backend: {}, criptografia: {}, {})",
                 repo.display(),
                 engine.backend_name(),
                 if engine.encrypted() { "AES-256-GCM" } else { "desativada" },
-                chunk_mib
+                chunk_label(engine.chunker(), engine.chunk_size())
             );
             if engine.backend_name() == "telegram" {
                 if let Some(loc) = infinityfs_app::summarize(&repo)?.location.filter(|l| l.starts_with("canal novo")) {
@@ -510,6 +515,12 @@ async fn run(cli: Cli) -> Result<()> {
             }
             println!("Criptografia:   {}", if Engine::is_encrypted(&meta)? { "AES-256-GCM" } else { "desativada" });
             println!("Compressão:     zstd {}", meta.get_meta_str("compression_level")?.unwrap_or_default());
+            let chunker = match meta.get_meta_str("chunker")? {
+                Some(c) => c.parse()?,
+                None => Chunker::Fixed,
+            };
+            let chunk_size = meta.get_meta_str("chunk_size")?.and_then(|c| c.parse().ok()).unwrap_or(DEFAULT_CHUNK_SIZE);
+            println!("Blocos:         {}", chunk_label(chunker, chunk_size));
             println!("Arquivos:       {} ({})", s.files, human(s.logical_bytes));
             println!("Blocos únicos:  {} ({})", s.chunks, human(s.unique_bytes));
             println!("No backend:     {}", human(s.stored_bytes));
@@ -1215,6 +1226,15 @@ fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
         }
     }
     Ok(p)
+}
+
+/// Descrição da divisão em blocos, para mensagens.
+fn chunk_label(chunker: Chunker, chunk_size: usize) -> String {
+    let mib = chunk_size as f64 / (1024.0 * 1024.0);
+    match chunker {
+        Chunker::FastCdc => format!("blocos de até {mib} MiB, cortados pelo conteúdo (FastCDC)"),
+        Chunker::Fixed => format!("blocos fixos de {mib} MiB"),
+    }
 }
 
 #[cfg(test)]

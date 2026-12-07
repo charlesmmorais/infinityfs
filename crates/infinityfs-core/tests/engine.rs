@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use infinityfs_core::{BackendRef, Engine, EngineOptions, Error, MetadataStore, Result, StorageBackend, VersionPolicy};
+use infinityfs_core::{BackendRef, Chunker, Engine, EngineOptions, Error, MetadataStore, Result, StorageBackend, VersionPolicy};
 
 /// Backend em memória, compartilhável para inspecionar/adulterar o conteúdo.
 #[derive(Clone, Default)]
@@ -44,7 +44,7 @@ impl StorageBackend for MemBackend {
 const PASS: &str = "correct horse battery staple";
 
 fn opts(chunk: usize) -> EngineOptions {
-    EngineOptions { chunk_size: chunk, compression_level: Some(3) }
+    EngineOptions { chunk_size: chunk, chunker: Chunker::Fixed, compression_level: Some(3) }
 }
 
 fn pseudo_random(len: usize, seed: u64) -> Vec<u8> {
@@ -73,6 +73,60 @@ async fn roundtrip_multi_chunk() {
     }
     assert_eq!(e.list("/dir").unwrap().len(), 1);
     assert!(e.verify("/").await.unwrap().ok());
+}
+
+#[tokio::test]
+async fn fastcdc_reuses_chunks_after_an_edit() {
+    let be = MemBackend::default();
+    let o = EngineOptions { chunk_size: 64 * 1024, chunker: Chunker::FastCdc, compression_level: None };
+    let e = Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be.clone()), Some(PASS), o).unwrap();
+    assert_eq!(e.chunker(), Chunker::FastCdc);
+
+    let original = pseudo_random(2_000_000, 5);
+    let (_, first) = e.put_bytes(&original, "/v1").await.unwrap();
+    assert!(first.chunks > 20, "{} blocos", first.chunks);
+
+    let mut edited = original.clone();
+    edited.insert(0, b'#');
+    edited.splice(900_000..900_010, *b"0123456789abcdef");
+    let (_, second) = e.put_bytes(&edited, "/v2").await.unwrap();
+    assert!(second.deduplicated + 4 >= second.chunks, "{second:?}");
+
+    assert_eq!(e.get_bytes("/v1").await.unwrap(), original);
+    assert_eq!(e.get_bytes("/v2").await.unwrap(), edited);
+    // Leitura em posições arbitrárias com blocos de tamanhos diferentes.
+    let file = e.stat("/v2").unwrap();
+    let map = e.chunk_map(&file).unwrap();
+    for offset in [0u64, 1, 65_535, 899_999, 1_999_000] {
+        let mut buf = vec![0u8; 5000];
+        let n = e.read_at(&map, offset, &mut buf).await.unwrap();
+        let end = (offset as usize + 5000).min(edited.len());
+        assert_eq!(&buf[..n], &edited[offset as usize..end], "offset {offset}");
+    }
+    assert!(e.verify("/").await.unwrap().ok());
+}
+
+#[tokio::test]
+async fn chunker_is_remembered_and_old_repos_stay_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    let be = MemBackend::default();
+    let db = dir.path().join("cdc.db");
+    let o = EngineOptions { chunk_size: 4096, chunker: Chunker::FastCdc, compression_level: None };
+    Engine::init(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), None, o).unwrap();
+    let e = Engine::open(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), None).unwrap();
+    assert_eq!(e.chunker(), Chunker::FastCdc);
+
+    // Repositório de antes do FastCDC: sem a chave "chunker".
+    let db = dir.path().join("old.db");
+    Engine::init(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), None, opts(4096)).unwrap();
+    MetadataStore::open(&db).unwrap().delete_meta("chunker").unwrap();
+    let e = Engine::open(MetadataStore::open(&db).unwrap(), Box::new(be.clone()), None).unwrap();
+    assert_eq!(e.chunker(), Chunker::Fixed);
+    let (_, st) = e.put_bytes(&pseudo_random(10_000, 2), "/x").await.unwrap();
+    assert_eq!(st.chunks, 3);
+
+    let small = EngineOptions { chunk_size: 512, chunker: Chunker::FastCdc, compression_level: None };
+    assert!(Engine::init(MetadataStore::open_in_memory().unwrap(), Box::new(be), None, small).is_err());
 }
 
 #[tokio::test]

@@ -9,12 +9,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{OnceCell, Semaphore};
 
 use crate::activity::{Activity, TransferKind};
 use crate::backend::StorageBackend;
 use crate::cache::ChunkCache;
+use crate::chunker::{Chunker, Splitter, FASTCDC_MIN_CHUNK_SIZE};
 use crate::codec::{sha256_hex, ChunkCodec};
 use crate::disk_cache::DiskCache;
 use crate::keys::{random_salt, MasterKey};
@@ -24,7 +25,8 @@ use crate::{Error, Result};
 /// Versão do formato do repositório gravada nos metadados.
 pub const FORMAT_VERSION: &str = "1";
 /// Tamanho padrão de bloco: 32 MiB (bem abaixo do limite de 2 GB do Telegram
-/// e pequeno o bastante para não pesar na memória).
+/// e pequeno o bastante para não pesar na memória). No FastCDC, é o tamanho
+/// máximo; a média fica em torno de um quarto disso.
 pub const DEFAULT_CHUNK_SIZE: usize = 32 * 1024 * 1024;
 /// Cache padrão de blocos decifrados em memória.
 pub const DEFAULT_CACHE_BYTES: usize = 256 * 1024 * 1024;
@@ -36,20 +38,25 @@ const CHUNK_OVERHEAD: u64 = 64;
 pub(crate) const META_FORMAT: &str = "format_version";
 const META_BACKEND: &str = "backend";
 pub(crate) const META_CHUNK_SIZE: &str = "chunk_size";
+/// Como o conteúdo é dividido em blocos. Ausente nos repositórios criados
+/// antes do FastCDC, que continuam com blocos fixos.
+pub(crate) const META_CHUNKER: &str = "chunker";
 pub(crate) const META_COMPRESSION: &str = "compression_level";
 pub(crate) const META_SALT: &str = "kdf_salt";
 pub(crate) const META_VERIFIER: &str = "key_verifier";
 
 #[derive(Debug, Clone)]
 pub struct EngineOptions {
+    /// Tamanho do bloco (no FastCDC, o máximo).
     pub chunk_size: usize,
+    pub chunker: Chunker,
     /// Nível do zstd (1–22); `None` desativa a compressão.
     pub compression_level: Option<i32>,
 }
 
 impl Default for EngineOptions {
     fn default() -> Self {
-        Self { chunk_size: DEFAULT_CHUNK_SIZE, compression_level: Some(3) }
+        Self { chunk_size: DEFAULT_CHUNK_SIZE, chunker: Chunker::FastCdc, compression_level: Some(3) }
     }
 }
 
@@ -138,6 +145,7 @@ pub struct Engine {
     pub(crate) backend: Box<dyn StorageBackend>,
     pub(crate) codec: ChunkCodec,
     pub(crate) chunk_size: usize,
+    chunker: Chunker,
     cache: ChunkCache,
     disk: Option<DiskCache>,
     /// Downloads em andamento, por hash: leituras e pré-buscas do mesmo bloco
@@ -166,6 +174,12 @@ impl Engine {
                 backend.max_object_size().saturating_sub(CHUNK_OVERHEAD)
             )));
         }
+        if opts.chunker == Chunker::FastCdc && opts.chunk_size < FASTCDC_MIN_CHUNK_SIZE {
+            return Err(Error::Config(format!(
+                "tamanho de bloco {} pequeno demais para o FastCDC (mín. {FASTCDC_MIN_CHUNK_SIZE})",
+                opts.chunk_size
+            )));
+        }
 
         let key = match passphrase {
             Some(p) => {
@@ -179,6 +193,7 @@ impl Engine {
         };
         meta.set_meta(META_BACKEND, backend.name())?;
         meta.set_meta(META_CHUNK_SIZE, opts.chunk_size.to_string())?;
+        meta.set_meta(META_CHUNKER, opts.chunker.as_str())?;
         meta.set_meta(
             META_COMPRESSION,
             opts.compression_level.map(|l| l.to_string()).unwrap_or_else(|| "off".into()),
@@ -186,7 +201,7 @@ impl Engine {
         meta.set_meta(META_FORMAT, FORMAT_VERSION)?;
 
         let codec = ChunkCodec::new(key.as_ref(), opts.compression_level);
-        Ok(Self::assemble(meta, backend, codec, opts.chunk_size))
+        Ok(Self::assemble(meta, backend, codec, opts.chunk_size, opts.chunker))
     }
 
     /// Abre um repositório existente, conferindo a senha.
@@ -200,6 +215,10 @@ impl Engine {
             .get_meta_str(META_CHUNK_SIZE)?
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| Error::Config("chunk_size ausente".into()))?;
+        let chunker = match meta.get_meta_str(META_CHUNKER)? {
+            Some(c) => c.parse()?,
+            None => Chunker::Fixed,
+        };
         let compression_level = match meta.get_meta_str(META_COMPRESSION)?.as_deref() {
             None | Some("off") => None,
             Some(l) => Some(l.parse().map_err(|_| Error::Config("compression_level inválido".into()))?),
@@ -216,7 +235,7 @@ impl Engine {
         };
 
         let codec = ChunkCodec::new(key.as_ref(), compression_level);
-        Ok(Self::assemble(meta, backend, codec, chunk_size))
+        Ok(Self::assemble(meta, backend, codec, chunk_size, chunker))
     }
 
     /// Confere a senha de um repositório cifrado sem abri-lo (não conecta ao
@@ -228,12 +247,19 @@ impl Engine {
         Ok(())
     }
 
-    fn assemble(meta: MetadataStore, backend: Box<dyn StorageBackend>, codec: ChunkCodec, chunk_size: usize) -> Self {
+    fn assemble(
+        meta: MetadataStore,
+        backend: Box<dyn StorageBackend>,
+        codec: ChunkCodec,
+        chunk_size: usize,
+        chunker: Chunker,
+    ) -> Self {
         Self {
             meta: Mutex::new(meta),
             backend,
             codec,
             chunk_size,
+            chunker,
             cache: ChunkCache::new(DEFAULT_CACHE_BYTES),
             disk: None,
             inflight: Mutex::new(HashMap::new()),
@@ -282,6 +308,11 @@ impl Engine {
         self.chunk_size
     }
 
+    /// Como o conteúdo novo é dividido em blocos.
+    pub fn chunker(&self) -> Chunker {
+        self.chunker
+    }
+
     pub fn backend_name(&self) -> &str {
         self.backend.name()
     }
@@ -308,7 +339,7 @@ impl Engine {
         Ok((entry, up.stats))
     }
 
-    /// Lê `reader` em blocos e envia os que ainda não existem no backend.
+    /// Divide `reader` em blocos e envia os que ainda não existem no backend.
     /// O conteúdo só aparece no índice depois de [`commit`](Self::commit).
     pub async fn upload<R: AsyncRead + Unpin>(&self, reader: R) -> Result<Upload> {
         self.upload_tracked(reader, "(envio)", 0).await
@@ -322,14 +353,10 @@ impl Engine {
         let mut hashes = Vec::new();
         let mut total: u64 = 0;
         let mut stats = PutStats::default();
-        let mut buf = vec![0u8; self.chunk_size];
+        let mut splitter = Splitter::new(self.chunker, self.chunk_size);
 
-        loop {
-            let n = read_full(&mut reader, &mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            let chunk = &buf[..n];
+        while let Some(chunk) = splitter.next(&mut reader).await? {
+            let n = chunk.len();
             file_hash.update(chunk);
             total += n as u64;
             stats.chunks += 1;
@@ -357,10 +384,6 @@ impl Engine {
             }
             hashes.push(hash);
             progress.advance(n as u64);
-
-            if n < buf.len() {
-                break; // fim do fluxo
-            }
         }
 
         Ok(Upload { size: total, sha256: hex::encode(file_hash.finalize()), chunk_hashes: hashes, stats })
@@ -705,17 +728,4 @@ impl Engine {
         }
         Ok(report)
     }
-}
-
-/// Lê até encher `buf` ou chegar ao fim do fluxo.
-async fn read_full<R: AsyncRead + Unpin>(r: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
-    let mut filled = 0;
-    while filled < buf.len() {
-        let n = r.read(&mut buf[filled..]).await?;
-        if n == 0 {
-            break;
-        }
-        filled += n;
-    }
-    Ok(filled)
 }
