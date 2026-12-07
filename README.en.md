@@ -126,6 +126,8 @@ rest stay identical and are deduplicated. With the default of 32 MiB (`init --ch
 2 to 32 MiB, about 8 MiB on average. Repositories created by earlier versions keep fixed 32 MiB
 chunks, and `init --fixed-chunks` also creates one like that.
 
+![Re-uploading a 114 MiB file edited in two places: 114.4 MiB with fixed chunks, 18.1 MiB with FastCDC](docs/img/fastcdc-benchmark.png)
+
 Each chunk on the backend has the format `"IFS1" | flags | nonce(12) | ciphertext+tag`. The remote
 name is `HMAC-SHA256(subkey, SHA-256 of the content)`, and that name is also the GCM AAD: swapping
 one chunk for another at the provider makes decryption fail. On Telegram each chunk is a document

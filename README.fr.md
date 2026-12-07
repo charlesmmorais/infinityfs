@@ -133,6 +133,8 @@ blocs de cette zone ; les autres restent identiques et sont dédupliqués. Avec 
 par des versions antérieures gardent des blocs fixes de 32 Mio, et `init --fixed-chunks` en crée
 aussi un ainsi.
 
+![Renvoi d'un fichier de 114 Mio modifié à deux endroits : 114,4 Mio avec des blocs fixes, 18,1 Mio avec FastCDC](docs/img/fastcdc-benchmark.png)
+
 Chaque bloc sur le backend a le format `"IFS1" | flags | nonce(12) | ciphertext+tag`. Le nom distant
 est `HMAC-SHA256(sous-clé, SHA-256 du contenu)`, et ce nom sert aussi d'AAD à GCM : remplacer un bloc
 par un autre chez le fournisseur fait échouer le déchiffrement. Sur Telegram, chaque bloc est un

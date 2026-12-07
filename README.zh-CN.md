@@ -116,6 +116,8 @@ flowchart LR
 该处附近的块,其余的块保持不变并被去重。使用默认的 32 MiB (`init --chunk-mib`) 时,块大小为 2 到 32 MiB,
 平均约 8 MiB。以前版本创建的仓库仍使用 32 MiB 的固定块,`init --fixed-chunks` 也可以创建这样的仓库。
 
+![重新上传在两处编辑过的 114 MiB 文件:固定块 114.4 MiB,FastCDC 18.1 MiB](docs/img/fastcdc-benchmark.png)
+
 后端中每个块的格式为 `"IFS1" | flags | nonce(12) | ciphertext+tag`。远程名称为
 `HMAC-SHA256(子密钥, 内容的 SHA-256)`,这个名称同时作为 GCM 的 AAD:在服务商处把一个块换成另一个
 会导致解密失败。在 Telegram 中每个块是聊天里的一个文档(最大 2000 MiB);在 S3 和 WebDAV 中是一个
