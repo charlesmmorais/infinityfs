@@ -28,7 +28,7 @@ riga di comando.
   provider vede solo blocchi opachi con nomi casuali.
 - **Quattro backend**, con **migrazione** tra di essi senza decifrare nulla: cartella locale/disco
   esterno, Telegram (canale privato creato automaticamente), S3 e WebDAV.
-- **Deduplicazione e compressione**: i blocchi ripetuti vengono caricati una sola volta; zstd prima
+- **Deduplicazione e compressione**: i blocchi vengono tagliati in base al contenuto (FastCDC), quindi modificare un file grande ricarica solo la parte cambiata; i blocchi ripetuti vengono caricati una sola volta; zstd prima
   della cifratura.
 - **Unità virtuale**: WinFsp su Windows, FUSE su Linux, macFUSE su macOS. Scrittura locale immediata
   e caricamento in background, ripreso se il programma si chiude in modo anomalo.
@@ -116,12 +116,19 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    F["file"] --> C["blocchi da 32 MiB<br/>(configurabile)"]
+    F["file"] --> C["blocchi da 2 a 32 MiB<br/>(taglio per contenuto)"]
     C --> H["SHA-256"]
     H -->|già nell'indice| D["solo riferimento<br/>(deduplicazione)"]
     H -->|nuovo| Z["zstd"] --> E["AES-256-GCM"] --> B[("backend")]
     H --> I[("indice SQLite<br/>file → blocchi")]
 ```
+
+I blocchi vengono tagliati in base al contenuto (**FastCDC**): il punto di taglio dipende solo
+dagli ultimi 64 byte letti, quindi inserire o eliminare dati a metà di un file cambia solo i blocchi
+di quella zona, e gli altri restano identici e vengono deduplicati. Con il valore predefinito di
+32 MiB (`init --chunk-mib`), i blocchi vanno da 2 a 32 MiB, circa 8 MiB in media. I repository creati
+con versioni precedenti mantengono blocchi fissi da 32 MiB, e anche `init --fixed-chunks` ne crea uno
+così.
 
 Ogni blocco sul backend ha il formato `"IFS1" | flags | nonce(12) | ciphertext+tag`. Il nome remoto
 è `HMAC-SHA256(sottochiave, SHA-256 del contenuto)`, e quel nome è anche l'AAD di GCM: sostituire un

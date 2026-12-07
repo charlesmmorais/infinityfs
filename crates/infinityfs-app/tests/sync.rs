@@ -11,7 +11,7 @@ async fn repo(dir: &Path) -> Engine {
         &dir.join("repo"),
         &BackendConfig::Local { path: dir.join("blocks") },
         None,
-        EngineOptions { chunk_size: 64, compression_level: None },
+        EngineOptions { chunk_size: 64, chunker: infinityfs_core::Chunker::Fixed, compression_level: None },
     )
     .await
     .unwrap()

@@ -214,6 +214,7 @@ mod tests {
         let pass = "senha de teste longa";
         let e = create_repo(&repo, &BackendConfig::Local { path: a.clone() }, Some(pass), EngineOptions {
             chunk_size: 1000,
+            chunker: infinityfs_core::Chunker::Fixed,
             compression_level: None,
         })
         .await
@@ -263,7 +264,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
-        let opts = EngineOptions { chunk_size: 1000, compression_level: None };
+        let opts = EngineOptions { chunk_size: 1000, chunker: infinityfs_core::Chunker::Fixed, compression_level: None };
         let e = create_repo(&repo, &BackendConfig::Local { path: a.clone() }, None, opts).await.unwrap();
         let data: Vec<u8> = (0..4000u32).map(|i| (i % 253) as u8).collect();
         e.put_bytes(&data, "/x.bin").await.unwrap();

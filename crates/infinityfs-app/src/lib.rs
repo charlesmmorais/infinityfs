@@ -585,7 +585,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         let cfg = BackendConfig::Local { path: dir.path().join("blocks") };
-        let e = create_repo(&repo, &cfg, Some("senha de teste longa"), EngineOptions { chunk_size: 1000, compression_level: Some(1) })
+        let opts = EngineOptions { chunk_size: 1000, chunker: infinityfs_core::Chunker::Fixed, compression_level: Some(1) };
+        let e = create_repo(&repo, &cfg, Some("senha de teste longa"), opts)
             .await
             .unwrap();
         e.put_bytes(b"oi", "/a.txt").await.unwrap();

@@ -29,7 +29,7 @@ ou s'utilise depuis l'application de bureau et la ligne de commande.
   (scrypt). Le fournisseur ne voit que des blocs opaques aux noms aléatoires.
 - **Quatre backends**, avec **migration** de l'un à l'autre sans rien déchiffrer : dossier
   local/disque externe, Telegram (canal privé créé automatiquement), S3 et WebDAV.
-- **Déduplication et compression** : les blocs répétés ne sont envoyés qu'une fois ; zstd avant le
+- **Déduplication et compression** : les blocs sont découpés selon le contenu (FastCDC), donc modifier un gros fichier ne renvoie que la partie changée ; les blocs répétés ne sont envoyés qu'une fois ; zstd avant le
   chiffrement.
 - **Lecteur virtuel** : WinFsp sous Windows, FUSE sous Linux, macFUSE sous macOS. Écriture locale
   immédiate et envoi en arrière-plan, repris si le programme plante.
@@ -119,12 +119,19 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    F["fichier"] --> C["blocs de 32 Mio<br/>(configurable)"]
+    F["fichier"] --> C["blocs de 2 à 32 Mio<br/>(découpe par contenu)"]
     C --> H["SHA-256"]
     H -->|déjà dans l'index| D["simple référence<br/>(déduplication)"]
     H -->|nouveau| Z["zstd"] --> E["AES-256-GCM"] --> B[("backend")]
     H --> I[("index SQLite<br/>fichier → blocs")]
 ```
+
+Les blocs sont découpés selon le contenu (**FastCDC**) : le point de coupure ne dépend que des
+64 derniers octets lus, donc insérer ou supprimer des données au milieu d'un fichier ne change que les
+blocs de cette zone ; les autres restent identiques et sont dédupliqués. Avec la valeur par défaut de
+32 Mio (`init --chunk-mib`), les blocs font de 2 à 32 Mio, environ 8 Mio en moyenne. Les dépôts créés
+par des versions antérieures gardent des blocs fixes de 32 Mio, et `init --fixed-chunks` en crée
+aussi un ainsi.
 
 Chaque bloc sur le backend a le format `"IFS1" | flags | nonce(12) | ciphertext+tag`. Le nom distant
 est `HMAC-SHA256(sous-clé, SHA-256 du contenu)`, et ce nom sert aussi d'AAD à GCM : remplacer un bloc

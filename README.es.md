@@ -29,7 +29,7 @@ desde la aplicación de escritorio y la línea de comandos.
   El proveedor solo ve bloques opacos con nombres aleatorios.
 - **Cuatro backends**, con **migración** entre ellos sin descifrar nada: carpeta local/disco
   externo, Telegram (canal privado creado automáticamente), S3 y WebDAV.
-- **Deduplicación y compresión**: los bloques repetidos se suben una sola vez; zstd antes de cifrar.
+- **Deduplicación y compresión**: los bloques se cortan según el contenido (FastCDC), así que editar un archivo grande solo vuelve a subir la parte modificada; los bloques repetidos se suben una sola vez; zstd antes de cifrar.
 - **Unidad virtual**: WinFsp en Windows, FUSE en Linux, macFUSE en macOS. Escritura local inmediata
   y subida en segundo plano, que se reanuda si el programa se cierra inesperadamente.
 - **Lectura bajo demanda** con caché en memoria, caché en disco (cifrada) y lectura anticipada para
@@ -116,12 +116,19 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    F["archivo"] --> C["bloques de 32 MiB<br/>(configurable)"]
+    F["archivo"] --> C["bloques de 2 a 32 MiB<br/>(corte por contenido)"]
     C --> H["SHA-256"]
     H -->|ya está en el índice| D["solo referencia<br/>(deduplicación)"]
     H -->|nuevo| Z["zstd"] --> E["AES-256-GCM"] --> B[("backend")]
     H --> I[("índice SQLite<br/>archivo → bloques")]
 ```
+
+Los bloques se cortan según el contenido (**FastCDC**): el punto de corte depende solo de los
+últimos 64 bytes leídos, así que insertar o borrar datos en medio de un archivo solo cambia los
+bloques de esa zona, y el resto sigue igual y se deduplica. Con el valor predeterminado de 32 MiB
+(`init --chunk-mib`), los bloques miden de 2 a 32 MiB, unos 8 MiB de media. Los repositorios creados
+con versiones anteriores siguen con bloques fijos de 32 MiB, y `init --fixed-chunks` también crea uno
+así.
 
 Cada bloque en el backend tiene el formato `"IFS1" | flags | nonce(12) | ciphertext+tag`. El nombre
 remoto es `HMAC-SHA256(subclave, SHA-256 del contenido)`, y ese nombre es también el AAD de GCM:

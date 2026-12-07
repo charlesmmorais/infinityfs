@@ -368,6 +368,11 @@ impl MetadataStore {
         Ok(())
     }
 
+    pub fn delete_meta(&self, key: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     // ---- chunks -------------------------------------------------------------
 
     pub fn get_chunk(&self, hash: &str) -> Result<Option<ChunkEntry>> {

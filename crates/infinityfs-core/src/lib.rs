@@ -1,6 +1,7 @@
 //! Motor de armazenamento do InfinityFS.
 //!
-//! Um arquivo lógico é dividido em blocos de tamanho fixo. Cada bloco é
+//! Um arquivo lógico é dividido em blocos, com corte definido pelo conteúdo
+//! (FastCDC) ou de tamanho fixo nos repositórios antigos. Cada bloco é
 //! identificado pelo SHA-256 do seu conteúdo (o que dá deduplicação de graça),
 //! comprimido com zstd, cifrado com AES-256-GCM e enviado a um
 //! [`StorageBackend`]. O índice (quais blocos compõem cada arquivo, e as
@@ -10,6 +11,7 @@ pub mod activity;
 pub mod backend;
 pub mod backup;
 pub mod cache;
+pub mod chunker;
 pub mod codec;
 pub mod disk_cache;
 pub mod engine;
@@ -21,6 +23,7 @@ pub mod metadata;
 pub use activity::{Activity, ActivitySnapshot, Counters, LogEntry, LogLevel, Transfer, TransferKind};
 pub use backend::{BackendRef, StorageBackend};
 pub use backup::{backup_refs, restore_index, BackupOutcome, BackupStatus, RestoreOutcome, Snapshot};
+pub use chunker::Chunker;
 pub use codec::ChunkCodec;
 pub use disk_cache::DiskCache;
 pub use engine::{ChunkMap, Engine, EngineOptions, PutStats, Upload, VerifyReport};

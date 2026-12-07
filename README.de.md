@@ -29,7 +29,7 @@ Linux und macOS** oder wird über die Desktop-App und die Kommandozeile genutzt.
   Schlüssel (scrypt). Der Anbieter sieht nur undurchsichtige Blöcke mit zufällig wirkenden Namen.
 - **Vier Backends**, mit **Migration** zwischen ihnen, ohne etwas zu entschlüsseln: lokaler
   Ordner/externe Festplatte, Telegram (privater Kanal wird automatisch angelegt), S3 und WebDAV.
-- **Deduplizierung und Kompression**: wiederholte Blöcke werden nur einmal hochgeladen; zstd vor der
+- **Deduplizierung und Kompression**: Blockgrenzen richten sich nach dem Inhalt (FastCDC), daher lädt eine Änderung an einer großen Datei nur den geänderten Teil neu hoch; wiederholte Blöcke werden nur einmal hochgeladen; zstd vor der
   Verschlüsselung.
 - **Virtuelles Laufwerk**: WinFsp unter Windows, FUSE unter Linux, macFUSE unter macOS. Schreiben
   landet sofort auf der lokalen Platte, das Hochladen läuft im Hintergrund und wird nach einem
@@ -120,12 +120,19 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    F["Datei"] --> C["Blöcke zu 32 MiB<br/>(einstellbar)"]
+    F["Datei"] --> C["Blöcke von 2 bis 32 MiB<br/>(inhaltsbasiert)"]
     C --> H["SHA-256"]
     H -->|schon im Index| D["nur Verweis<br/>(Deduplizierung)"]
     H -->|neu| Z["zstd"] --> E["AES-256-GCM"] --> B[("Backend")]
     H --> I[("SQLite-Index<br/>Datei → Blöcke")]
 ```
+
+Blöcke werden anhand des Inhalts geschnitten (**FastCDC**): Ein Schnittpunkt hängt nur von den
+zuletzt gelesenen 64 Bytes ab. Wer Daten mitten in einer Datei einfügt oder löscht, ändert daher nur
+die Blöcke an dieser Stelle; die übrigen bleiben gleich und werden dedupliziert. Mit dem Standardwert
+von 32 MiB (`init --chunk-mib`) sind Blöcke 2 bis 32 MiB groß, im Mittel etwa 8 MiB. Repositories aus
+früheren Versionen behalten feste Blöcke von 32 MiB, und `init --fixed-chunks` legt ebenfalls ein
+solches an.
 
 Jeder Block im Backend hat das Format `"IFS1" | flags | nonce(12) | ciphertext+tag`. Der entfernte
 Name ist `HMAC-SHA256(Unterschlüssel, SHA-256 des Inhalts)`, und dieser Name ist zugleich die AAD von
