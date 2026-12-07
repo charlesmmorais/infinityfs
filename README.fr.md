@@ -16,6 +16,13 @@ sur un serveur **WebDAV** (Nextcloud, ownCloud, NAS…), et vous passez de l'un 
 voulez. Le dépôt apparaît comme un **lecteur sous Windows** ou un **dossier sous Linux et macOS**,
 ou s'utilise depuis l'application de bureau et la ligne de commande.
 
+> [!WARNING]
+> **N'utilisez Telegram que comme seconde sauvegarde ou pour des fichiers que vous acceptez de
+> perdre.** Les blocs sont chiffrés, donc personne ne lit le contenu, mais rien ne garantit qu'ils y
+> resteront : Telegram n'est pas un service de stockage, n'offre aucun SLA et peut limiter, bloquer ou
+> supprimer le compte (et les blocs avec) à tout moment. Pour la copie principale, préférez un dossier,
+> un disque externe, S3 ou WebDAV.
+
 ## Fonctionnalités
 
 - **Chiffrement de bout en bout** : AES-256-GCM avec une clé dérivée de votre phrase secrète

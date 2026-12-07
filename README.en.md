@@ -16,6 +16,12 @@ NAS…), and you can move from one to another whenever you like. The repository 
 **drive on Windows** or a **folder on Linux and macOS**, or is used through the desktop app and the
 command line.
 
+> [!WARNING]
+> **Use Telegram only as a second backup or for files you can afford to lose.** The blocks are
+> encrypted, so nobody can read the content, but there is no guarantee they will stay there: Telegram
+> is not a storage service, offers no SLA and may limit, block or delete the account (and the blocks
+> with it) at any time. For the main copy, prefer a folder, an external disk, S3 or WebDAV.
+
 ## Features
 
 - **End-to-end encryption**: AES-256-GCM with a key derived from your passphrase (scrypt). The

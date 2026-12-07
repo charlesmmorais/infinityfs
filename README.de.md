@@ -16,6 +16,13 @@ auf **Telegram**, in jedem **S3** (AWS, Backblaze B2, Cloudflare R2, Wasabi, Min
 anderen wechseln. Das Repository erscheint als **Laufwerk unter Windows** oder als **Ordner unter
 Linux und macOS** oder wird über die Desktop-App und die Kommandozeile genutzt.
 
+> [!WARNING]
+> **Nutze Telegram nur als zweite Sicherung oder für Dateien, deren Verlust du verkraften kannst.** Die
+> Blöcke sind verschlüsselt, niemand kann den Inhalt lesen, aber es gibt keine Garantie, dass sie dort
+> bleiben: Telegram ist kein Speicherdienst, bietet kein SLA und kann das Konto (und damit die Blöcke)
+> jederzeit einschränken, sperren oder löschen. Für die Hauptkopie nimm besser einen Ordner, eine
+> externe Festplatte, S3 oder WebDAV.
+
 ## Funktionen
 
 - **Ende-zu-Ende-Verschlüsselung**: AES-256-GCM mit einem aus deiner Passphrase abgeleiteten
