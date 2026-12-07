@@ -638,6 +638,7 @@ npm run tauri build -- --bundles dmg           # macOS (acrescente --features ma
 | v0.5 | Interface gráfica (Tauri + React) e monitor de transferências | ✅ |
 | v1.0 | Múltiplos backends (S3, WebDAV), sincronização e versionamento | ✅ |
 | v1.1 | Login no Telegram por QR Code, canal privado automático, bandeja, início com o sistema, macOS, pacotes para os três sistemas e interface em 9 idiomas | ✅ |
+| v1.2 | Blocos cortados pelo conteúdo (FastCDC): editar um arquivo reenvia só o trecho alterado | ✅ |
 | Próximas | Atualização automática, teste de montagem real no macOS, arquivos sob demanda nativos (Cloud Files no Windows, File Provider no macOS) | 🔜 |
 
 ## Testes e CI

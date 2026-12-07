@@ -674,6 +674,7 @@ npm run tauri build -- --bundles dmg           # macOS (--features macfuse anhä
 | v0.5 | Desktop-App (Tauri + React) und Übertragungsmonitor | ✅ |
 | v1.0 | Mehrere Backends (S3, WebDAV), Synchronisation und Versionen | ✅ |
 | v1.1 | Telegram-Anmeldung per QR-Code, automatischer privater Kanal, Infobereich, Autostart, macOS, Pakete für alle drei Systeme und Oberfläche in 9 Sprachen | ✅ |
+| v1.2 | Inhaltsbasierte Blöcke (FastCDC): Nach einer Änderung wird nur der geänderte Teil neu hochgeladen | ✅ |
 | Demnächst | Automatische Updates, echter Einbindungstest unter macOS, native Dateien auf Abruf (Cloud Files unter Windows, File Provider unter macOS) | 🔜 |
 
 ## Tests und CI

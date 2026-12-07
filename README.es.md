@@ -657,6 +657,7 @@ npm run tauri build -- --bundles dmg           # macOS (añade --features macfus
 | v0.5 | Aplicación de escritorio (Tauri + React) y monitor de transferencias | ✅ |
 | v1.0 | Varios backends (S3, WebDAV), sincronización y versiones | ✅ |
 | v1.1 | Inicio de sesión en Telegram con código QR, canal privado automático, bandeja, inicio con el sistema, macOS, paquetes para los tres sistemas e interfaz en 9 idiomas | ✅ |
+| v1.2 | Bloques cortados según el contenido (FastCDC): editar un archivo solo vuelve a subir la parte modificada | ✅ |
 | Próximas | Actualización automática, prueba de montaje real en macOS, archivos bajo demanda nativos (Cloud Files en Windows, File Provider en macOS) | 🔜 |
 
 ## Pruebas y CI
