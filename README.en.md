@@ -304,12 +304,6 @@ infinityfs info
 
 #### Telegram
 
-> [!WARNING]
-> **Use Telegram only as a second backup or for files you can afford to lose.** The blocks are
-> encrypted, so nobody can read the content, but there is no guarantee they will stay there: Telegram
-> is not a storage service, offers no SLA and may limit, block or delete the account (and the blocks
-> with it) at any time. For the main copy, prefer a folder, an external disk, S3 or WebDAV.
-
 1. Create an `api_id` and `api_hash` at <https://my.telegram.org> › *API development tools*.
 2. Initialize and log in (once):
 

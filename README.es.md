@@ -311,13 +311,6 @@ infinityfs info
 
 #### Telegram
 
-> [!WARNING]
-> **Usa Telegram solo como segunda copia de seguridad o para archivos que aceptas perder.** Los
-> bloques van cifrados, así que nadie lee el contenido, pero no hay garantía de que sigan ahí: Telegram
-> no es un servicio de almacenamiento, no ofrece SLA y puede limitar, bloquear o eliminar la cuenta (y
-> con ella los bloques) en cualquier momento. Para la copia principal, prefiere una carpeta, un disco
-> externo, S3 o WebDAV.
-
 1. Crea un `api_id` y un `api_hash` en <https://my.telegram.org> › *API development tools*.
 2. Inicializa e inicia sesión (una vez):
 

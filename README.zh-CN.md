@@ -279,11 +279,6 @@ infinityfs info
 
 #### Telegram
 
-> [!WARNING]
-> **只把 Telegram 用作第二份备份,或用于丢失也无妨的文件。** 块是加密的,没有人能读取内容,但不能
-> 保证它们会一直在那里:Telegram 不是存储服务,不提供 SLA,随时可能限制、封禁或删除账号(连同其中的
-> 块)。主副本请使用文件夹、外部硬盘、S3 或 WebDAV。
-
 1. 在 <https://my.telegram.org> › *API development tools* 创建 `api_id` 和 `api_hash`。
 2. 初始化仓库并登录(只需一次):
 
