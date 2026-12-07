@@ -311,12 +311,6 @@ infinityfs info
 
 #### Telegram
 
-> [!WARNING]
-> **Usa Telegram solo come secondo backup o per file che accetti di perdere.** I blocchi sono cifrati,
-> quindi nessuno ne legge il contenuto, ma non c'è garanzia che restino lì: Telegram non è un servizio
-> di archiviazione, non offre SLA e può limitare, bloccare o eliminare l'account (e con esso i blocchi)
-> in qualsiasi momento. Per la copia principale, preferisci una cartella, un disco esterno, S3 o WebDAV.
-
 1. Crea un `api_id` e un `api_hash` su <https://my.telegram.org> › *API development tools*.
 2. Inizializza ed esegui l'accesso (una volta):
 
