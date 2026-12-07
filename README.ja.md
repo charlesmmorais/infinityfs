@@ -382,6 +382,15 @@ infinityfs versions policy --keep 20 --max-days 90   # 保持期間
 infinityfs trash --empty; infinityfs gc              # 完全に削除して領域を解放
 ```
 
+**アプリでは**、ファイル一覧の上のツールバー、**バージョン** の隣に **ゴミ箱** ボタンがあります。現在の
+フォルダーから削除されたファイルが表示されます(すべて見るには **リポジトリ全体** にチェック)。選択して
+**復元** または **完全に削除** をクリックします。**コマンドラインでは**、`infinityfs trash` が削除された
+ファイルを id 付きで一覧表示し、`infinityfs versions restore <id>` で復元します。
+
+マウントしたドライブやフォルダーで削除した場合も同じで、ファイルは Windows・macOS・Linux のゴミ箱ではなく
+InfinityFS のゴミ箱に入ります。Windows ではエクスプローラーが完全に削除されると警告することがありますが、
+保持期間内であれば InfinityFS のゴミ箱から復元できます。
+
 ### フォルダー同期
 
 ```powershell

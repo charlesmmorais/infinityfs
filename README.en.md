@@ -385,6 +385,15 @@ infinityfs versions policy --keep 20 --max-days 90   # retention
 infinityfs trash --empty; infinityfs gc              # deletes for good and frees the space
 ```
 
+**In the app**, the **Trash** button is in the toolbar above the file list, next to **Versions**. It
+shows the files deleted from the current folder (tick **Whole repository** to see all of them); select
+them and click **Recover**, or **Delete permanently**. **On the command line**, `infinityfs trash` lists
+the deleted files with their ids, and `infinityfs versions restore <id>` brings one back.
+
+Deleting on the mounted drive or folder works the same way: the file goes to the InfinityFS trash, not
+to the Windows Recycle Bin or the macOS or Linux trash. On Windows, Explorer may warn that the deletion
+is permanent, but the file can still be recovered from the InfinityFS trash while retention allows.
+
 ### Syncing folders
 
 ```powershell

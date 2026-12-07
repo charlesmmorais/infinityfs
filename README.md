@@ -382,6 +382,15 @@ infinityfs versions policy --keep 20 --max-days 90   # retenção
 infinityfs trash --empty; infinityfs gc              # apaga de vez e libera o espaço
 ```
 
+**No app**, o botão **Lixeira** fica na barra acima da lista de arquivos, ao lado de **Versões**. Ele
+mostra os arquivos apagados da pasta atual (marque **Todo o repositório** para ver todos); selecione e
+clique em **Recuperar**, ou em **Apagar de vez**. **Na linha de comando**, `infinityfs trash` lista os
+arquivos apagados com o id de cada um, e `infinityfs versions restore <id>` recupera.
+
+Apagar na unidade ou pasta montada funciona igual: o arquivo vai para a lixeira do InfinityFS, e não
+para a Lixeira do Windows, do macOS ou do Linux. No Windows, o Explorador pode avisar que a exclusão é
+permanente, mas o arquivo continua recuperável na lixeira do InfinityFS enquanto a retenção permitir.
+
 ### Sincronizando pastas
 
 ```powershell

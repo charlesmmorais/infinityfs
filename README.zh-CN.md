@@ -352,6 +352,14 @@ infinityfs versions policy --keep 20 --max-days 90   # 保留策略
 infinityfs trash --empty; infinityfs gc              # 永久删除并释放空间
 ```
 
+**在应用中**,**回收站** 按钮位于文件列表上方的工具栏,在 **版本** 旁边。它显示从当前文件夹删除的文件
+(勾选 **整个仓库** 可查看全部);选中后点击 **恢复** 或 **永久删除**。**在命令行中**,`infinityfs trash`
+列出已删除的文件及其 id,`infinityfs versions restore <id>` 可恢复其中一个。
+
+在挂载的驱动器或文件夹中删除也是一样:文件进入 InfinityFS 的回收站,而不是 Windows、macOS 或 Linux 的
+回收站。在 Windows 上,资源管理器可能提示删除是永久性的,但只要仍在保留期内,文件仍可从 InfinityFS 的回收站
+恢复。
+
 ### 文件夹同步
 
 ```powershell

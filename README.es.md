@@ -392,6 +392,17 @@ infinityfs versions policy --keep 20 --max-days 90   # retención
 infinityfs trash --empty; infinityfs gc              # borra definitivamente y libera espacio
 ```
 
+**En la app**, el botón **Papelera** está en la barra sobre la lista de archivos, junto a
+**Versiones**. Muestra los archivos borrados de la carpeta actual (marca **Todo el repositorio** para
+verlos todos); selecciónalos y haz clic en **Recuperar**, o en **Eliminar definitivamente**. **En la
+línea de comandos**, `infinityfs trash` lista los archivos borrados con su id, e
+`infinityfs versions restore <id>` recupera uno.
+
+Borrar en la unidad o carpeta montada funciona igual: el archivo va a la papelera de InfinityFS, no a la
+Papelera de reciclaje de Windows ni a la papelera de macOS o Linux. En Windows, el Explorador puede
+avisar de que el borrado es permanente, pero el archivo sigue siendo recuperable en la papelera de
+InfinityFS mientras la retención lo permita.
+
 ### Sincronizar carpetas
 
 ```powershell
