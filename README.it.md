@@ -16,6 +16,12 @@ qualsiasi **S3** (AWS, Backblaze B2, Cloudflare R2, Wasabi, MinIO…) o su un se
 come **unità su Windows** o **cartella su Linux e macOS**, oppure si usa dall'app desktop e dalla
 riga di comando.
 
+> [!WARNING]
+> **Usa Telegram solo come secondo backup o per file che accetti di perdere.** I blocchi sono cifrati,
+> quindi nessuno ne legge il contenuto, ma non c'è garanzia che restino lì: Telegram non è un servizio
+> di archiviazione, non offre SLA e può limitare, bloccare o eliminare l'account (e con esso i blocchi)
+> in qualsiasi momento. Per la copia principale, preferisci una cartella, un disco esterno, S3 o WebDAV.
+
 ## Funzionalità
 
 - **Cifratura end-to-end**: AES-256-GCM con chiave derivata dalla tua passphrase (scrypt). Il
