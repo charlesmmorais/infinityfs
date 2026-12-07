@@ -130,6 +130,8 @@ bloques de esa zona, y el resto sigue igual y se deduplica. Con el valor predete
 con versiones anteriores siguen con bloques fijos de 32 MiB, y `init --fixed-chunks` también crea uno
 así.
 
+![Volver a subir un archivo de 114 MiB editado en dos lugares: 114,4 MiB con bloques fijos, 18,1 MiB con FastCDC](docs/img/fastcdc-benchmark.png)
+
 Cada bloque en el backend tiene el formato `"IFS1" | flags | nonce(12) | ciphertext+tag`. El nombre
 remoto es `HMAC-SHA256(subclave, SHA-256 del contenido)`, y ese nombre es también el AAD de GCM:
 cambiar un bloque por otro en el proveedor hace fallar el descifrado. En Telegram cada bloque es un

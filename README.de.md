@@ -134,6 +134,8 @@ von 32 MiB (`init --chunk-mib`) sind Blöcke 2 bis 32 MiB groß, im Mittel etwa 
 früheren Versionen behalten feste Blöcke von 32 MiB, und `init --fixed-chunks` legt ebenfalls ein
 solches an.
 
+![Erneutes Hochladen einer an zwei Stellen geänderten 114-MiB-Datei: 114,4 MiB mit festen Blöcken, 18,1 MiB mit FastCDC](docs/img/fastcdc-benchmark.png)
+
 Jeder Block im Backend hat das Format `"IFS1" | flags | nonce(12) | ciphertext+tag`. Der entfernte
 Name ist `HMAC-SHA256(Unterschlüssel, SHA-256 des Inhalts)`, und dieser Name ist zugleich die AAD von
 GCM: Tauscht jemand beim Anbieter einen Block gegen einen anderen, schlägt die Entschlüsselung fehl.

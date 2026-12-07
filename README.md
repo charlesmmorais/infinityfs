@@ -124,6 +124,8 @@ outros continuam iguais e são deduplicados. Com o padrão de 32 MiB (`init --ch
 têm de 2 a 32 MiB, cerca de 8 MiB em média. Repositórios criados em versões anteriores continuam com
 blocos fixos de 32 MiB, e `init --fixed-chunks` também cria um repositório assim.
 
+![Reenvio de um arquivo de 114 MiB editado em dois lugares: 114,4 MiB com blocos fixos, 18,1 MiB com FastCDC](docs/img/fastcdc-benchmark.png)
+
 Cada bloco no backend tem o formato `"IFS1" | flags | nonce(12) | ciphertext+tag`. O nome remoto é
 `HMAC-SHA256(subchave, SHA-256 do conteúdo)`, e esse nome é também o AAD do GCM: trocar um bloco
 por outro no provedor faz a decifragem falhar. No Telegram, cada bloco é um documento (até 2000 MiB)

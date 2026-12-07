@@ -122,6 +122,8 @@ flowchart LR
 32 MiB (`init --chunk-mib`) では、ブロックは 2〜32 MiB、平均約 8 MiB です。以前のバージョンで作成した
 リポジトリは 32 MiB の固定ブロックのままで、`init --fixed-chunks` でも同様のリポジトリを作成できます。
 
+![2 か所を編集した 114 MiB のファイルの再アップロード: 固定ブロックでは 114.4 MiB、FastCDC では 18.1 MiB](docs/img/fastcdc-benchmark.png)
+
 バックエンド上の各ブロックの形式は `"IFS1" | flags | nonce(12) | ciphertext+tag` です。リモート名は
 `HMAC-SHA256(サブ鍵, 内容の SHA-256)` で、この名前は GCM の AAD にもなります。プロバイダー側で
 ブロックを別のものとすり替えると復号エラーになります。Telegram では各ブロックはチャットの

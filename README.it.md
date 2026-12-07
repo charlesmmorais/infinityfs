@@ -130,6 +130,8 @@ di quella zona, e gli altri restano identici e vengono deduplicati. Con il valor
 con versioni precedenti mantengono blocchi fissi da 32 MiB, e anche `init --fixed-chunks` ne crea uno
 così.
 
+![Ricaricare un file da 114 MiB modificato in due punti: 114,4 MiB con blocchi fissi, 18,1 MiB con FastCDC](docs/img/fastcdc-benchmark.png)
+
 Ogni blocco sul backend ha il formato `"IFS1" | flags | nonce(12) | ciphertext+tag`. Il nome remoto
 è `HMAC-SHA256(sottochiave, SHA-256 del contenuto)`, e quel nome è anche l'AAD di GCM: sostituire un
 blocco con un altro presso il provider fa fallire la decifratura. Su Telegram ogni blocco è un
