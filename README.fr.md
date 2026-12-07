@@ -674,6 +674,7 @@ npm run tauri build -- --bundles dmg           # macOS (ajoutez --features macfu
 | v0.5 | Application de bureau (Tauri + React) et moniteur de transferts | ✅ |
 | v1.0 | Plusieurs backends (S3, WebDAV), synchronisation et versions | ✅ |
 | v1.1 | Connexion à Telegram par QR code, canal privé automatique, zone de notification, démarrage avec le système, macOS, paquets pour les trois systèmes et interface en 9 langues | ✅ |
+| v1.2 | Blocs découpés selon le contenu (FastCDC) : modifier un fichier ne renvoie que la partie changée | ✅ |
 | Prochaines | Mise à jour automatique, test de montage réel sous macOS, fichiers à la demande natifs (Cloud Files sous Windows, File Provider sous macOS) | 🔜 |
 
 ## Tests et CI
