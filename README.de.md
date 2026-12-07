@@ -406,6 +406,17 @@ infinityfs versions policy --keep 20 --max-days 90   # Aufbewahrung
 infinityfs trash --empty; infinityfs gc              # endgültig löschen und Speicher freigeben
 ```
 
+**In der App** befindet sich die Schaltfläche **Papierkorb** in der Leiste über der Dateiliste, neben
+**Versionen**. Sie zeigt die gelöschten Dateien des aktuellen Ordners (mit **Ganzes Repository** alle);
+Dateien auswählen und auf **Wiederherstellen** oder **Endgültig löschen** klicken. **Auf der
+Kommandozeile** listet `infinityfs trash` die gelöschten Dateien mit ihrer ID auf, und
+`infinityfs versions restore <id>` stellt eine wieder her.
+
+Löschen auf dem eingebundenen Laufwerk oder Ordner funktioniert genauso: Die Datei landet im Papierkorb
+von InfinityFS, nicht im Papierkorb von Windows, macOS oder Linux. Unter Windows meldet der Explorer
+eventuell, dass das Löschen endgültig ist, die Datei bleibt aber im Papierkorb von InfinityFS
+wiederherstellbar, solange die Aufbewahrung es erlaubt.
+
 ### Ordner synchronisieren
 
 ```powershell

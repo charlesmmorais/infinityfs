@@ -402,6 +402,17 @@ infinityfs versions policy --keep 20 --max-days 90   # conservation
 infinityfs trash --empty; infinityfs gc              # supprime définitivement et libère l'espace
 ```
 
+**Dans l'application**, le bouton **Corbeille** se trouve dans la barre au-dessus de la liste des
+fichiers, à côté de **Versions**. Il affiche les fichiers supprimés du dossier courant (cochez **Tout le
+dépôt** pour tous les voir) ; sélectionnez-les et cliquez sur **Récupérer**, ou sur **Supprimer
+définitivement**. **En ligne de commande**, `infinityfs trash` liste les fichiers supprimés avec leur
+identifiant, et `infinityfs versions restore <id>` en récupère un.
+
+Supprimer sur le lecteur ou le dossier monté fonctionne de la même façon : le fichier va dans la
+corbeille d'InfinityFS, pas dans la Corbeille de Windows, de macOS ou de Linux. Sous Windows,
+l'Explorateur peut annoncer que la suppression est définitive, mais le fichier reste récupérable dans la
+corbeille d'InfinityFS tant que la conservation le permet.
+
 ### Synchroniser des dossiers
 
 ```powershell

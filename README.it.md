@@ -394,6 +394,17 @@ infinityfs versions policy --keep 20 --max-days 90   # conservazione
 infinityfs trash --empty; infinityfs gc              # elimina definitivamente e libera spazio
 ```
 
+**Nell'app**, il pulsante **Cestino** si trova nella barra sopra l'elenco dei file, accanto a
+**Versioni**. Mostra i file eliminati dalla cartella corrente (spunta **Tutto il repository** per
+vederli tutti); selezionali e fai clic su **Recupera**, oppure su **Elimina definitivamente**. **Da riga
+di comando**, `infinityfs trash` elenca i file eliminati con il loro id, e
+`infinityfs versions restore <id>` ne recupera uno.
+
+Eliminare sull'unità o nella cartella montata funziona allo stesso modo: il file va nel cestino di
+InfinityFS, non nel Cestino di Windows, macOS o Linux. Su Windows, Esplora file può avvisare che
+l'eliminazione è definitiva, ma il file resta recuperabile dal cestino di InfinityFS finché la
+conservazione lo consente.
+
 ### Sincronizzare cartelle
 
 ```powershell
