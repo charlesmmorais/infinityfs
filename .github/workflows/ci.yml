@@ -28,6 +28,8 @@ jobs:
       - name: Testes
         run: cargo test --workspace --exclude infinityfs-gui
       # O rclone (como o MinIO) recusa chaves com menos de 3 e segredos com menos de 8 caracteres.
+      - name: Benchmark de envio (latência simulada, sem limite de tempo para aprovação)
+        run: cargo test -p infinityfs-core --test upload_pipeline benchmark_upload -- --ignored --nocapture
       - name: Servidores S3 e WebDAV de teste (rclone)
         run: |
           mkdir -p "$RUNNER_TEMP/s3/bucket" "$RUNNER_TEMP/dav"
