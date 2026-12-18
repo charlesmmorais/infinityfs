@@ -26,6 +26,7 @@ Cloudflare R2、Wasabi、MinIO…)或 **WebDAV** 服务器(Nextcloud、ownCloud�
 - **四种后端**,可在它们之间**迁移**而无需解密:本地文件夹/外部硬盘、Telegram(自动创建私有频道)、
   S3 和 WebDAV。
 - **去重和压缩**:块边界由内容决定 (FastCDC),因此编辑大文件时只重新上传改动的部分;重复的块只上传一次;加密前先用 zstd 压缩。
+- **[自适应上传和批量清理历史版本](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
 - **虚拟驱动器**:Windows 上用 WinFsp,Linux 上用 FUSE,macOS 上用 macFUSE。写入先落到本地磁盘,
   上传在后台进行,程序崩溃后也会继续。
 - **按需读取**:内存缓存、(加密的)磁盘缓存,以及面向视频的预读。
@@ -117,6 +118,8 @@ flowchart LR
 平均约 8 MiB。以前版本创建的仓库仍使用 32 MiB 的固定块,`init --fixed-chunks` 也可以创建这样的仓库。
 
 ![重新上传在两处编辑过的 114 MiB 文件:固定块 114.4 MiB,FastCDC 18.1 MiB](docs/img/fastcdc-benchmark.png)
+
+引擎会根据延迟调整并发上传数。默认上限为 S3 和 WebDAV 各 4 个，本地磁盘 2 个，Telegram 1 个。如需逐块上传，请在启动前设置 `INFINITYFS_UPLOAD_PARALLEL=1`。 [配置和基准测试（葡萄牙语）](docs/uploads.md)
 
 后端中每个块的格式为 `"IFS1" | flags | nonce(12) | ciphertext+tag`。远程名称为
 `HMAC-SHA256(子密钥, 内容的 SHA-256)`,这个名称同时作为 GCM 的 AAD:在服务商处把一个块换成另一个
@@ -591,6 +594,7 @@ npm run tauri build -- --bundles dmg           # macOS(挂载需加 --features m
 | v1.0 | 多种后端(S3、WebDAV)、同步和版本 | ✅ |
 | v1.1 | 二维码登录 Telegram、自动创建私有频道、托盘、开机启动、macOS、三个系统的安装包以及 9 种语言的界面 | ✅ |
 | v1.2 | 按内容切分的块 (FastCDC):编辑文件时只重新上传改动的部分 | ✅ |
+| v1.3 | 自适应上传和批量清理历史版本 | ✅ |
 | 下一步 | 自动更新、在 macOS 上真实测试挂载、原生按需文件(Windows 的 Cloud Files、macOS 的 File Provider) | 🔜 |
 
 ## 测试与 CI

@@ -29,6 +29,7 @@ command line.
 - **Four backends**, with **migration** between them without decrypting anything: local
   folder/external drive, Telegram (private channel created automatically), S3 and WebDAV.
 - **Deduplication and compression**: chunk boundaries are set by the content (FastCDC), so editing a large file re-uploads only the changed part; repeated chunks are uploaded only once; zstd before encryption.
+- **[Adaptive uploads and batched version cleanup](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
 - **Virtual drive**: WinFsp on Windows, FUSE on Linux, macFUSE on macOS. Writes land on local disk
   immediately and are uploaded in the background, resumed if the program crashes.
 - **On-demand reads** with a memory cache, an (encrypted) disk cache and read-ahead for video.
@@ -127,6 +128,8 @@ rest stay identical and are deduplicated. With the default of 32 MiB (`init --ch
 chunks, and `init --fixed-chunks` also creates one like that.
 
 ![Re-uploading a 114 MiB file edited in two places: 114.4 MiB with fixed chunks, 18.1 MiB with FastCDC](docs/img/fastcdc-benchmark.png)
+
+The engine adjusts concurrency to upload latency. Default limits are 4 for S3 and WebDAV, 2 for local storage and 1 for Telegram. Set `INFINITYFS_UPLOAD_PARALLEL=1` before launch for sequential uploads. [Configuration and benchmark (Portuguese)](docs/uploads.md)
 
 Each chunk on the backend has the format `"IFS1" | flags | nonce(12) | ciphertext+tag`. The remote
 name is `HMAC-SHA256(subkey, SHA-256 of the content)`, and that name is also the GCM AAD: swapping
@@ -644,6 +647,7 @@ npm run tauri build -- --bundles dmg           # macOS (add --features macfuse t
 | v1.0 | Multiple backends (S3, WebDAV), sync and versioning | ✅ |
 | v1.1 | Telegram login by QR code, automatic private channel, tray, start at login, macOS, packages for all three systems and an interface in 9 languages | ✅ |
 | v1.2 | Content-defined chunks (FastCDC): editing a file re-uploads only the changed part | ✅ |
+| v1.3 | Adaptive uploads and batched version cleanup | ✅ |
 | Next | Auto-update, real mount test on macOS, native files on demand (Cloud Files on Windows, File Provider on macOS) | 🔜 |
 
 ## Tests and CI
