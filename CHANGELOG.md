@@ -3,9 +3,9 @@
 ## [1.4.0](docs/updates.md) — em desenvolvimento
 
 - A interface consulta versões estáveis assinadas e pode preparar a próxima versão em segundo plano. A ativação ocorre quando o aplicativo é aberto novamente.
-- O inicializador verifica uma assinatura Ed25519, a plataforma, a versão, o tamanho e o SHA-256. O pacote instalado permanece disponível para recuperação.
+- O inicializador aceita exclusivamente ML-DSA-65. Verifica a autorização da chave operacional pela raiz offline, a assinatura do manifesto, a plataforma, a versão, o tamanho e o SHA-256. O pacote instalado permanece disponível para recuperação.
 - A tela de repositórios permite cancelar uma atualização preparada e voltar à versão anterior. Um teste falho na primeira abertura também aciona a recuperação.
-- O fluxo de releases exige configuração de assinatura. Sem as chaves correspondentes, a publicação é interrompida. A atualização da CLI permanece manual.
+- O fluxo de releases exige configuração de assinatura. A rotação normal permite voltar a uma instalação anterior autorizada. A revogação de emergência eleva a geração mínima permitida. Sem as chaves correspondentes, a publicação é interrompida. A atualização da CLI permanece manual.
 
 ## [1.3.0](docs/uploads.md) — 18/12/2026
 

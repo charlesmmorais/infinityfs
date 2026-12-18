@@ -27,7 +27,7 @@ Cloudflare R2、Wasabi、MinIO…)或 **WebDAV** 服务器(Nextcloud、ownCloud�
   S3 和 WebDAV。
 - **去重和压缩**:块边界由内容决定 (FastCDC),因此编辑大文件时只重新上传改动的部分;重复的块只上传一次;加密前先用 zstd 压缩。
 - **[自适应上传和批量清理历史版本](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
-- **[签名更新和回滚](docs/updates.md)** · 首次安装 1.4 需要手动操作。在仓库列表的“更新”中可以开启桌面版签名更新的自动准备功能。
+- **[签名更新和回滚](docs/updates.md)** · ML-DSA-65 · 首次安装 1.4 需要手动操作。在仓库列表的“更新”中可以开启桌面版签名更新的自动准备功能。
 - **虚拟驱动器**:Windows 上用 WinFsp,Linux 上用 FUSE,macOS 上用 macFUSE。写入先落到本地磁盘,
   上传在后台进行,程序崩溃后也会继续。
 - **按需读取**:内存缓存、(加密的)磁盘缓存,以及面向视频的预读。
@@ -596,7 +596,7 @@ npm run tauri build -- --bundles dmg           # macOS(挂载需加 --features m
 | v1.1 | 二维码登录 Telegram、自动创建私有频道、托盘、开机启动、macOS、三个系统的安装包以及 9 种语言的界面 | ✅ |
 | v1.2 | 按内容切分的块 (FastCDC):编辑文件时只重新上传改动的部分 | ✅ |
 | v1.3 | 自适应上传和批量清理历史版本 | ✅ |
-| v1.4 | 签名更新和回滚 | 🧪 |
+| v1.4 | ML-DSA-65 · 签名更新和回滚 | 🧪 |
 | 下一步 | 在 macOS 上真实测试挂载、原生按需文件(Windows 的 Cloud Files、macOS 的 File Provider) | 🔜 |
 
 ## 测试与 CI

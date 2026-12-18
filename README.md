@@ -30,7 +30,7 @@ pela linha de comando.
   Telegram (canal privado criado automaticamente), S3 e WebDAV.
 - **Deduplicação e compressão**: blocos cortados pelo conteúdo (FastCDC), então editar um arquivo grande reenvia só o trecho alterado; blocos repetidos são enviados uma vez só; zstd antes de cifrar.
 - **[Envio adaptativo e limpeza de versões em lote](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
-- **[Atualização assinada e recuperação](docs/updates.md)** · Na tela de repositórios, abra **Atualizações**. A primeira instalação da série 1.4 é manual. Depois, você pode ativar a preparação automática de versões assinadas da interface.
+- **[Atualização assinada e recuperação](docs/updates.md)** · ML-DSA-65 · Na tela de repositórios, abra **Atualizações**. A primeira instalação da série 1.4 é manual. Depois, você pode ativar a preparação automática de versões assinadas da interface.
 - **Unidade virtual**: WinFsp no Windows, FUSE no Linux, macFUSE no macOS. Gravação local imediata e
   envio em segundo plano, retomado se o programa cair.
 - **Leitura sob demanda** com cache em memória, cache em disco (cifrado) e pré-busca para vídeo.
@@ -646,7 +646,7 @@ npm run tauri build -- --bundles dmg           # macOS (acrescente --features ma
 | v1.1 | Login no Telegram por QR Code, canal privado automático, bandeja, início com o sistema, macOS, pacotes para os três sistemas e interface em 9 idiomas | ✅ |
 | v1.2 | Blocos cortados pelo conteúdo (FastCDC): editar um arquivo reenvia só o trecho alterado | ✅ |
 | v1.3 | Envio adaptativo e limpeza de versões em lote | ✅ |
-| v1.4 | Atualização assinada e recuperação | 🧪 |
+| v1.4 | ML-DSA-65 · Atualização assinada e recuperação | 🧪 |
 | Próximas | Teste de montagem real no macOS, arquivos sob demanda nativos (Cloud Files no Windows, File Provider no macOS) | 🔜 |
 
 ## Testes e CI

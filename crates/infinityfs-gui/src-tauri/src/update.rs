@@ -433,6 +433,28 @@ mod tests {
         assert!(a.manifest(&package(1, "1.5.0", b"test"), target()).is_err());
     }
 
+    #[test]
+    fn signed_revocation_survives_restart_and_blocks_old_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let key = pk(1);
+        let initial = delegation(1, 1, 2, 4102444800);
+        let rotated = delegation(2, 1, 3, 4102444800);
+        let recovery = delegation(3, 3, 4, 4102444800);
+        let old = Policy::parse(&initial, &key).unwrap();
+        trust::persist_policy(root, &key, &initial, &rotated).unwrap();
+        let policy = trust::load_policy(root, &key, &initial).unwrap();
+        policy.permits(&old, false).unwrap();
+        assert!(policy.permits(&old, true).is_err());
+        trust::persist_policy(root, &key, &initial, &recovery).unwrap();
+        for replay in [&initial, &rotated, &delegation(3, 1, 5, 4102444800)] {
+            assert!(trust::persist_policy(root, &key, &initial, replay).is_err());
+        }
+        let policy = trust::load_policy(root, &key, &initial).unwrap();
+        assert!(policy.permits(&old, false).is_err());
+        policy.permits(&Policy::parse(&recovery, &key).unwrap(), true).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn runs_signed_candidate_and_falls_back_after_startup_failure() {

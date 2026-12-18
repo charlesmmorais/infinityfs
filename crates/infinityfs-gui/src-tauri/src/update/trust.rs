@@ -86,7 +86,11 @@ impl Policy {
 
 // A versão instalada fixa um piso de confiança, mesmo num perfil novo.
 pub(super) fn current(root: &Path, key: &[u8]) -> Result<Policy> {
-    let initial = Policy::parse(EMBEDDED, key)?;
+    load_policy(root, key, EMBEDDED)
+}
+
+pub(super) fn load_policy(root: &Path, key: &[u8], initial: &[u8]) -> Result<Policy> {
+    let initial = Policy::parse(initial, key)?;
     match fs::read(root.join("delegation.json")) {
         Ok(raw) => {
             let cached = Policy::parse(&raw, key)?;
@@ -103,9 +107,13 @@ pub(super) fn current(root: &Path, key: &[u8]) -> Result<Policy> {
 }
 
 pub(super) fn accept(root: &Path, key: &[u8], bytes: &[u8]) -> Result<Policy> {
+    persist_policy(root, key, EMBEDDED, bytes)
+}
+
+pub(super) fn persist_policy(root: &Path, key: &[u8], initial: &[u8], bytes: &[u8]) -> Result<Policy> {
     let next = Policy::parse(bytes, key)?;
     let _lock = lock(root)?;
-    let old = current(root, key)?;
+    let old = load_policy(root, key, initial)?;
     old.successor(&next)?;
     if old != next {
         let mut file = tempfile::NamedTempFile::new_in(root)?;
