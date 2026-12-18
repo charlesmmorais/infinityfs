@@ -30,6 +30,7 @@ command line.
   folder/external drive, Telegram (private channel created automatically), S3 and WebDAV.
 - **Deduplication and compression**: chunk boundaries are set by the content (FastCDC), so editing a large file re-uploads only the changed part; repeated chunks are uploaded only once; zstd before encryption.
 - **[Adaptive uploads and batched version cleanup](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
+- **[Signed updates and rollback](docs/updates.md)** · Install the first 1.4 desktop build manually. In the repository picker, open **Updates** to enable automatic staging of signed releases.
 - **Virtual drive**: WinFsp on Windows, FUSE on Linux, macFUSE on macOS. Writes land on local disk
   immediately and are uploaded in the background, resumed if the program crashes.
 - **On-demand reads** with a memory cache, an (encrypted) disk cache and read-ahead for video.
@@ -648,7 +649,8 @@ npm run tauri build -- --bundles dmg           # macOS (add --features macfuse t
 | v1.1 | Telegram login by QR code, automatic private channel, tray, start at login, macOS, packages for all three systems and an interface in 9 languages | ✅ |
 | v1.2 | Content-defined chunks (FastCDC): editing a file re-uploads only the changed part | ✅ |
 | v1.3 | Adaptive uploads and batched version cleanup | ✅ |
-| Next | Auto-update, real mount test on macOS, native files on demand (Cloud Files on Windows, File Provider on macOS) | 🔜 |
+| v1.4 | Signed updates and rollback | 🧪 |
+| Next | Real mount test on macOS, native files on demand (Cloud Files on Windows, File Provider on macOS) | 🔜 |
 
 ## Tests and CI
 

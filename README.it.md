@@ -30,6 +30,7 @@ riga di comando.
   esterno, Telegram (canale privato creato automaticamente), S3 e WebDAV.
 - **Deduplicazione e compressione**: i blocchi vengono tagliati in base al contenuto (FastCDC), quindi modificare un file grande ricarica solo la parte cambiata; i blocchi ripetuti vengono caricati una sola volta; zstd prima
 - **[Caricamenti adattivi e pulizia delle versioni in blocco](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
+- **[Aggiornamenti firmati e ripristino](docs/updates.md)** · Installa manualmente la prima versione 1.4. In **Aggiornamenti** nella schermata dei repository puoi preparare automaticamente le versioni firmate dell’interfaccia.
   della cifratura.
 - **Unità virtuale**: WinFsp su Windows, FUSE su Linux, macFUSE su macOS. Scrittura locale immediata
   e caricamento in background, ripreso se il programma si chiude in modo anomalo.
@@ -668,7 +669,8 @@ npm run tauri build -- --bundles dmg           # macOS (aggiungi --features macf
 | v1.1 | Accesso a Telegram con codice QR, canale privato automatico, area di notifica, avvio con il sistema, macOS, pacchetti per i tre sistemi e interfaccia in 9 lingue | ✅ |
 | v1.2 | Blocchi tagliati in base al contenuto (FastCDC): modificare un file ricarica solo la parte cambiata | ✅ |
 | v1.3 | Caricamenti adattivi e pulizia delle versioni in blocco | ✅ |
-| Prossime | Aggiornamento automatico, test di montaggio reale su macOS, file su richiesta nativi (Cloud Files su Windows, File Provider su macOS) | 🔜 |
+| v1.4 | Aggiornamenti firmati e ripristino | 🧪 |
+| Prossime | Test di montaggio reale su macOS, file su richiesta nativi (Cloud Files su Windows, File Provider su macOS) | 🔜 |
 
 ## Test e CI
 

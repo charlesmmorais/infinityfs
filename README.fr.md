@@ -31,6 +31,7 @@ ou s'utilise depuis l'application de bureau et la ligne de commande.
   local/disque externe, Telegram (canal privé créé automatiquement), S3 et WebDAV.
 - **Déduplication et compression** : les blocs sont découpés selon le contenu (FastCDC), donc modifier un gros fichier ne renvoie que la partie changée ; les blocs répétés ne sont envoyés qu'une fois ; zstd avant le
 - **[Envois adaptatifs et suppression groupée des versions](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
+- **[Mises à jour signées et restauration](docs/updates.md)** · Installez manuellement la première version 1.4. Dans la liste des dépôts, ouvrez **Mises à jour** pour préparer automatiquement les versions signées de l’interface.
   chiffrement.
 - **Lecteur virtuel** : WinFsp sous Windows, FUSE sous Linux, macFUSE sous macOS. Écriture locale
   immédiate et envoi en arrière-plan, repris si le programme plante.
@@ -681,7 +682,8 @@ npm run tauri build -- --bundles dmg           # macOS (ajoutez --features macfu
 | v1.1 | Connexion à Telegram par QR code, canal privé automatique, zone de notification, démarrage avec le système, macOS, paquets pour les trois systèmes et interface en 9 langues | ✅ |
 | v1.2 | Blocs découpés selon le contenu (FastCDC) : modifier un fichier ne renvoie que la partie changée | ✅ |
 | v1.3 | Envois adaptatifs et suppression groupée des versions | ✅ |
-| Prochaines | Mise à jour automatique, test de montage réel sous macOS, fichiers à la demande natifs (Cloud Files sous Windows, File Provider sous macOS) | 🔜 |
+| v1.4 | Mises à jour signées et restauration | 🧪 |
+| Prochaines | Test de montage réel sous macOS, fichiers à la demande natifs (Cloud Files sous Windows, File Provider sous macOS) | 🔜 |
 
 ## Tests et CI
 

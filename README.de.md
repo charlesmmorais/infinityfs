@@ -31,6 +31,7 @@ Linux und macOS** oder wird über die Desktop-App und die Kommandozeile genutzt.
   Ordner/externe Festplatte, Telegram (privater Kanal wird automatisch angelegt), S3 und WebDAV.
 - **Deduplizierung und Kompression**: Blockgrenzen richten sich nach dem Inhalt (FastCDC), daher lädt eine Änderung an einer großen Datei nur den geänderten Teil neu hoch; wiederholte Blöcke werden nur einmal hochgeladen; zstd vor der
 - **[Adaptive Uploads und gebündigtes Löschen von Versionen](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
+- **[Signierte Updates und Wiederherstellung](docs/updates.md)** · Installiere die erste Version 1.4 manuell. Unter **Updates** in der Repository-Auswahl kannst du signierte Updates für die Benutzeroberfläche automatisch vorbereiten lassen.
   Verschlüsselung.
 - **Virtuelles Laufwerk**: WinFsp unter Windows, FUSE unter Linux, macFUSE unter macOS. Schreiben
   landet sofort auf der lokalen Platte, das Hochladen läuft im Hintergrund und wird nach einem
@@ -681,7 +682,8 @@ npm run tauri build -- --bundles dmg           # macOS (--features macfuse anhä
 | v1.1 | Telegram-Anmeldung per QR-Code, automatischer privater Kanal, Infobereich, Autostart, macOS, Pakete für alle drei Systeme und Oberfläche in 9 Sprachen | ✅ |
 | v1.2 | Inhaltsbasierte Blöcke (FastCDC): Nach einer Änderung wird nur der geänderte Teil neu hochgeladen | ✅ |
 | v1.3 | Adaptive Uploads und gebündigtes Löschen von Versionen | ✅ |
-| Demnächst | Automatische Updates, echter Einbindungstest unter macOS, native Dateien auf Abruf (Cloud Files unter Windows, File Provider unter macOS) | 🔜 |
+| v1.4 | Signierte Updates und Wiederherstellung | 🧪 |
+| Demnächst | Echter Einbindungstest unter macOS, native Dateien auf Abruf (Cloud Files unter Windows, File Provider unter macOS) | 🔜 |
 
 ## Tests und CI
 

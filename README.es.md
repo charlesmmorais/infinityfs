@@ -31,6 +31,7 @@ desde la aplicación de escritorio y la línea de comandos.
   externo, Telegram (canal privado creado automáticamente), S3 y WebDAV.
 - **Deduplicación y compresión**: los bloques se cortan según el contenido (FastCDC), así que editar un archivo grande solo vuelve a subir la parte modificada; los bloques repetidos se suben una sola vez; zstd antes de cifrar.
 - **[Envíos adaptativos y limpieza de versiones por lotes](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
+- **[Actualizaciones firmadas y reversión](docs/updates.md)** · Instala manualmente la primera versión 1.4. En la pantalla de repositorios abre **Actualizaciones** para preparar automáticamente las versiones firmadas de la interfaz.
 - **Unidad virtual**: WinFsp en Windows, FUSE en Linux, macFUSE en macOS. Escritura local inmediata
   y subida en segundo plano, que se reanuda si el programa se cierra inesperadamente.
 - **Lectura bajo demanda** con caché en memoria, caché en disco (cifrada) y lectura anticipada para
@@ -664,7 +665,8 @@ npm run tauri build -- --bundles dmg           # macOS (añade --features macfus
 | v1.1 | Inicio de sesión en Telegram con código QR, canal privado automático, bandeja, inicio con el sistema, macOS, paquetes para los tres sistemas e interfaz en 9 idiomas | ✅ |
 | v1.2 | Bloques cortados según el contenido (FastCDC): editar un archivo solo vuelve a subir la parte modificada | ✅ |
 | v1.3 | Envíos adaptativos y limpieza de versiones por lotes | ✅ |
-| Próximas | Actualización automática, prueba de montaje real en macOS, archivos bajo demanda nativos (Cloud Files en Windows, File Provider en macOS) | 🔜 |
+| v1.4 | Actualizaciones firmadas y reversión | 🧪 |
+| Próximas | Prueba de montaje real en macOS, archivos bajo demanda nativos (Cloud Files en Windows, File Provider en macOS) | 🔜 |
 
 ## Pruebas y CI
 
