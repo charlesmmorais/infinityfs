@@ -30,6 +30,7 @@ desde la aplicación de escritorio y la línea de comandos.
 - **Cuatro backends**, con **migración** entre ellos sin descifrar nada: carpeta local/disco
   externo, Telegram (canal privado creado automáticamente), S3 y WebDAV.
 - **Deduplicación y compresión**: los bloques se cortan según el contenido (FastCDC), así que editar un archivo grande solo vuelve a subir la parte modificada; los bloques repetidos se suben una sola vez; zstd antes de cifrar.
+- **[Envíos adaptativos y limpieza de versiones por lotes](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
 - **Unidad virtual**: WinFsp en Windows, FUSE en Linux, macFUSE en macOS. Escritura local inmediata
   y subida en segundo plano, que se reanuda si el programa se cierra inesperadamente.
 - **Lectura bajo demanda** con caché en memoria, caché en disco (cifrada) y lectura anticipada para
@@ -131,6 +132,8 @@ con versiones anteriores siguen con bloques fijos de 32 MiB, y `init --fixed-chu
 así.
 
 ![Volver a subir un archivo de 114 MiB editado en dos lugares: 114,4 MiB con bloques fijos, 18,1 MiB con FastCDC](docs/img/fastcdc-benchmark.png)
+
+El motor ajusta la concurrencia según la latencia. Los límites predeterminados son 4 para S3 y WebDAV, 2 para el disco local y 1 para Telegram. Define `INFINITYFS_UPLOAD_PARALLEL=1` antes de iniciar el programa para enviar un bloque a la vez. [Configuración y pruebas (portugués)](docs/uploads.md)
 
 Cada bloque en el backend tiene el formato `"IFS1" | flags | nonce(12) | ciphertext+tag`. El nombre
 remoto es `HMAC-SHA256(subclave, SHA-256 del contenido)`, y ese nombre es también el AAD de GCM:
@@ -660,6 +663,7 @@ npm run tauri build -- --bundles dmg           # macOS (añade --features macfus
 | v1.0 | Varios backends (S3, WebDAV), sincronización y versiones | ✅ |
 | v1.1 | Inicio de sesión en Telegram con código QR, canal privado automático, bandeja, inicio con el sistema, macOS, paquetes para los tres sistemas e interfaz en 9 idiomas | ✅ |
 | v1.2 | Bloques cortados según el contenido (FastCDC): editar un archivo solo vuelve a subir la parte modificada | ✅ |
+| v1.3 | Envíos adaptativos y limpieza de versiones por lotes | ✅ |
 | Próximas | Actualización automática, prueba de montaje real en macOS, archivos bajo demanda nativos (Cloud Files en Windows, File Provider en macOS) | 🔜 |
 
 ## Pruebas y CI

@@ -30,6 +30,7 @@ ou s'utilise depuis l'application de bureau et la ligne de commande.
 - **Quatre backends**, avec **migration** de l'un à l'autre sans rien déchiffrer : dossier
   local/disque externe, Telegram (canal privé créé automatiquement), S3 et WebDAV.
 - **Déduplication et compression** : les blocs sont découpés selon le contenu (FastCDC), donc modifier un gros fichier ne renvoie que la partie changée ; les blocs répétés ne sont envoyés qu'une fois ; zstd avant le
+- **[Envois adaptatifs et suppression groupée des versions](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
   chiffrement.
 - **Lecteur virtuel** : WinFsp sous Windows, FUSE sous Linux, macFUSE sous macOS. Écriture locale
   immédiate et envoi en arrière-plan, repris si le programme plante.
@@ -134,6 +135,8 @@ par des versions antérieures gardent des blocs fixes de 32 Mio, et `init --fixe
 aussi un ainsi.
 
 ![Renvoi d'un fichier de 114 Mio modifié à deux endroits : 114,4 Mio avec des blocs fixes, 18,1 Mio avec FastCDC](docs/img/fastcdc-benchmark.png)
+
+Le moteur adapte les envois à la latence. Les plafonds par défaut sont de 4 pour S3 et WebDAV, 2 pour le disque local et 1 pour Telegram. Définissez `INFINITYFS_UPLOAD_PARALLEL=1` avant le démarrage pour envoyer les blocs un par un. [Configuration et mesures (portugais)](docs/uploads.md)
 
 Chaque bloc sur le backend a le format `"IFS1" | flags | nonce(12) | ciphertext+tag`. Le nom distant
 est `HMAC-SHA256(sous-clé, SHA-256 du contenu)`, et ce nom sert aussi d'AAD à GCM : remplacer un bloc
@@ -677,6 +680,7 @@ npm run tauri build -- --bundles dmg           # macOS (ajoutez --features macfu
 | v1.0 | Plusieurs backends (S3, WebDAV), synchronisation et versions | ✅ |
 | v1.1 | Connexion à Telegram par QR code, canal privé automatique, zone de notification, démarrage avec le système, macOS, paquets pour les trois systèmes et interface en 9 langues | ✅ |
 | v1.2 | Blocs découpés selon le contenu (FastCDC) : modifier un fichier ne renvoie que la partie changée | ✅ |
+| v1.3 | Envois adaptatifs et suppression groupée des versions | ✅ |
 | Prochaines | Mise à jour automatique, test de montage réel sous macOS, fichiers à la demande natifs (Cloud Files sous Windows, File Provider sous macOS) | 🔜 |
 
 ## Tests et CI

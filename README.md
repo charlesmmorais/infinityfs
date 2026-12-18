@@ -29,6 +29,7 @@ pela linha de comando.
 - **Quatro backends**, com **migração** entre eles sem decifrar nada: pasta local/HD externo,
   Telegram (canal privado criado automaticamente), S3 e WebDAV.
 - **Deduplicação e compressão**: blocos cortados pelo conteúdo (FastCDC), então editar um arquivo grande reenvia só o trecho alterado; blocos repetidos são enviados uma vez só; zstd antes de cifrar.
+- **[Envio adaptativo e limpeza de versões em lote](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
 - **Unidade virtual**: WinFsp no Windows, FUSE no Linux, macFUSE no macOS. Gravação local imediata e
   envio em segundo plano, retomado se o programa cair.
 - **Leitura sob demanda** com cache em memória, cache em disco (cifrado) e pré-busca para vídeo.
@@ -125,6 +126,8 @@ têm de 2 a 32 MiB, cerca de 8 MiB em média. Repositórios criados em versões 
 blocos fixos de 32 MiB, e `init --fixed-chunks` também cria um repositório assim.
 
 ![Reenvio de um arquivo de 114 MiB editado em dois lugares: 114,4 MiB com blocos fixos, 18,1 MiB com FastCDC](docs/img/fastcdc-benchmark.png)
+
+O motor ajusta os envios simultâneos conforme a latência. Por padrão, usa até 4 no S3 e no WebDAV, 2 no disco local e 1 no Telegram. Para enviar um bloco por vez, defina `INFINITYFS_UPLOAD_PARALLEL=1` antes de abrir o programa. [Configuração e benchmark](docs/uploads.md)
 
 Cada bloco no backend tem o formato `"IFS1" | flags | nonce(12) | ciphertext+tag`. O nome remoto é
 `HMAC-SHA256(subchave, SHA-256 do conteúdo)`, e esse nome é também o AAD do GCM: trocar um bloco
@@ -641,6 +644,7 @@ npm run tauri build -- --bundles dmg           # macOS (acrescente --features ma
 | v1.0 | Múltiplos backends (S3, WebDAV), sincronização e versionamento | ✅ |
 | v1.1 | Login no Telegram por QR Code, canal privado automático, bandeja, início com o sistema, macOS, pacotes para os três sistemas e interface em 9 idiomas | ✅ |
 | v1.2 | Blocos cortados pelo conteúdo (FastCDC): editar um arquivo reenvia só o trecho alterado | ✅ |
+| v1.3 | Envio adaptativo e limpeza de versões em lote | ✅ |
 | Próximas | Atualização automática, teste de montagem real no macOS, arquivos sob demanda nativos (Cloud Files no Windows, File Provider no macOS) | 🔜 |
 
 ## Testes e CI

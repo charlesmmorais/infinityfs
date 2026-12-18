@@ -30,6 +30,7 @@ Linux und macOS** oder wird über die Desktop-App und die Kommandozeile genutzt.
 - **Vier Backends**, mit **Migration** zwischen ihnen, ohne etwas zu entschlüsseln: lokaler
   Ordner/externe Festplatte, Telegram (privater Kanal wird automatisch angelegt), S3 und WebDAV.
 - **Deduplizierung und Kompression**: Blockgrenzen richten sich nach dem Inhalt (FastCDC), daher lädt eine Änderung an einer großen Datei nur den geänderten Teil neu hoch; wiederholte Blöcke werden nur einmal hochgeladen; zstd vor der
+- **[Adaptive Uploads und gebündigtes Löschen von Versionen](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
   Verschlüsselung.
 - **Virtuelles Laufwerk**: WinFsp unter Windows, FUSE unter Linux, macFUSE unter macOS. Schreiben
   landet sofort auf der lokalen Platte, das Hochladen läuft im Hintergrund und wird nach einem
@@ -135,6 +136,8 @@ früheren Versionen behalten feste Blöcke von 32 MiB, und `init --fixed-chunks`
 solches an.
 
 ![Erneutes Hochladen einer an zwei Stellen geänderten 114-MiB-Datei: 114,4 MiB mit festen Blöcken, 18,1 MiB mit FastCDC](docs/img/fastcdc-benchmark.png)
+
+Die Anzahl paralleler Uploads richtet sich nach der Latenz. Standardmäßig sind es höchstens 4 für S3 und WebDAV, 2 für lokale Laufwerke und 1 für Telegram. Setze vor dem Start `INFINITYFS_UPLOAD_PARALLEL=1`, um Blöcke einzeln hochzuladen. [Konfiguration und Benchmark (Portugiesisch)](docs/uploads.md)
 
 Jeder Block im Backend hat das Format `"IFS1" | flags | nonce(12) | ciphertext+tag`. Der entfernte
 Name ist `HMAC-SHA256(Unterschlüssel, SHA-256 des Inhalts)`, und dieser Name ist zugleich die AAD von
@@ -677,6 +680,7 @@ npm run tauri build -- --bundles dmg           # macOS (--features macfuse anhä
 | v1.0 | Mehrere Backends (S3, WebDAV), Synchronisation und Versionen | ✅ |
 | v1.1 | Telegram-Anmeldung per QR-Code, automatischer privater Kanal, Infobereich, Autostart, macOS, Pakete für alle drei Systeme und Oberfläche in 9 Sprachen | ✅ |
 | v1.2 | Inhaltsbasierte Blöcke (FastCDC): Nach einer Änderung wird nur der geänderte Teil neu hochgeladen | ✅ |
+| v1.3 | Adaptive Uploads und gebündigtes Löschen von Versionen | ✅ |
 | Demnächst | Automatische Updates, echter Einbindungstest unter macOS, native Dateien auf Abruf (Cloud Files unter Windows, File Provider unter macOS) | 🔜 |
 
 ## Tests und CI

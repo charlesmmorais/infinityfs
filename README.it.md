@@ -29,6 +29,7 @@ riga di comando.
 - **Quattro backend**, con **migrazione** tra di essi senza decifrare nulla: cartella locale/disco
   esterno, Telegram (canale privato creato automaticamente), S3 e WebDAV.
 - **Deduplicazione e compressione**: i blocchi vengono tagliati in base al contenuto (FastCDC), quindi modificare un file grande ricarica solo la parte cambiata; i blocchi ripetuti vengono caricati una sola volta; zstd prima
+- **[Caricamenti adattivi e pulizia delle versioni in blocco](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
   della cifratura.
 - **Unità virtuale**: WinFsp su Windows, FUSE su Linux, macFUSE su macOS. Scrittura locale immediata
   e caricamento in background, ripreso se il programma si chiude in modo anomalo.
@@ -131,6 +132,8 @@ con versioni precedenti mantengono blocchi fissi da 32 MiB, e anche `init --fixe
 così.
 
 ![Ricaricare un file da 114 MiB modificato in due punti: 114,4 MiB con blocchi fissi, 18,1 MiB con FastCDC](docs/img/fastcdc-benchmark.png)
+
+Il motore adatta i caricamenti alla latenza. I limiti predefiniti sono 4 per S3 e WebDAV, 2 per il disco locale e 1 per Telegram. Imposta `INFINITYFS_UPLOAD_PARALLEL=1` prima dell’avvio per inviare un blocco alla volta. [Configurazione e benchmark (portoghese)](docs/uploads.md)
 
 Ogni blocco sul backend ha il formato `"IFS1" | flags | nonce(12) | ciphertext+tag`. Il nome remoto
 è `HMAC-SHA256(sottochiave, SHA-256 del contenuto)`, e quel nome è anche l'AAD di GCM: sostituire un
@@ -664,6 +667,7 @@ npm run tauri build -- --bundles dmg           # macOS (aggiungi --features macf
 | v1.0 | Più backend (S3, WebDAV), sincronizzazione e versioni | ✅ |
 | v1.1 | Accesso a Telegram con codice QR, canale privato automatico, area di notifica, avvio con il sistema, macOS, pacchetti per i tre sistemi e interfaccia in 9 lingue | ✅ |
 | v1.2 | Blocchi tagliati in base al contenuto (FastCDC): modificare un file ricarica solo la parte cambiata | ✅ |
+| v1.3 | Caricamenti adattivi e pulizia delle versioni in blocco | ✅ |
 | Prossime | Aggiornamento automatico, test di montaggio reale su macOS, file su richiesta nativi (Cloud Files su Windows, File Provider su macOS) | 🔜 |
 
 ## Test e CI
