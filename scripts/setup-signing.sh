@@ -1,28 +1,14 @@
 #!/usr/bin/env bash
-# Execute em máquina de confiança com gh autenticado, OpenSSL 3 e Python 3.
+# Somente a chave operacional, nunca a raiz.
 set -euo pipefail
 set +x
 umask 077
+key=${1:?Informe o caminho privado de operator.pem}
 repo=charlesmmorais/infinityfs
-key=${1:?Informe um caminho privado fora do repositório para guardar a nova chave}
-[[ ! -e "$key" && ! -L "$key" ]] || { echo 'Escolha um arquivo novo.' >&2; exit 1; }
-root=$(git rev-parse --show-toplevel)
-python3 - "$root" "$key" <<'PY'
-from pathlib import Path
-import sys
-if Path(sys.argv[1]).resolve() in Path(sys.argv[2]).resolve().parents:
-    raise SystemExit("Guarde a chave fora do checkout")
-PY
-vars=$(gh variable list --repo "$repo" --json name --jq '.[].name')
+python3 scripts/update_keys.py check updates "$key"
 secrets=$(gh secret list --repo "$repo" --env signing --json name --jq '.[].name')
-if grep -qx INFINITYFS_UPDATE_PUBLIC_KEY <<< "$vars" || grep -qx INFINITYFS_UPDATE_PRIVATE_KEY <<< "$secrets"; then
-  echo 'Configuração existente. Rotação automática recusada.' >&2
+if grep -qx INFINITYFS_MLDSA_OPERATOR_PEM <<< "$secrets" && [[ "${2:-}" != '--rotate' ]]; then
+  echo 'Já existe uma chave. Para substituí-la use --rotate após validar a nova autorização.' >&2
   exit 1
 fi
-set -C
-openssl genpkey -algorithm Ed25519 > "$key"
-public=$(openssl pkey -in "$key" -pubout -outform DER | python3 -c 'import sys;print(sys.stdin.buffer.read()[-32:].hex())')
-gh secret set INFINITYFS_UPDATE_PRIVATE_KEY --repo "$repo" --env signing < "$key"
-gh variable set INFINITYFS_UPDATE_PUBLIC_KEY --repo "$repo" --body "$public"
-echo "Chave pública configurada: $public"
-echo "Guarde uma cópia protegida da chave privada fora do repositório."
+gh secret set INFINITYFS_MLDSA_OPERATOR_PEM --repo "$repo" --env signing < "$key"

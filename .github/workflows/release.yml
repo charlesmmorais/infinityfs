@@ -15,7 +15,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  INFINITYFS_UPDATE_PUBLIC_KEY: ${{ vars.INFINITYFS_UPDATE_PUBLIC_KEY }}
 
 jobs:
   macos:
@@ -199,7 +198,7 @@ jobs:
           merge-multiple: true
       - name: Assinar os manifestos de atualização
         env:
-          INFINITYFS_UPDATE_PRIVATE_KEY: ${{ secrets.INFINITYFS_UPDATE_PRIVATE_KEY }}
+          INFINITYFS_MLDSA_OPERATOR_PEM: ${{ secrets.INFINITYFS_MLDSA_OPERATOR_PEM }}
         run: |
           test "v$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" = "$GITHUB_REF_NAME"
           python3 scripts/sign-updates.py dist "$GITHUB_REF_NAME"

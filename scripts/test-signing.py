@@ -1,40 +1,66 @@
 #!/usr/bin/env python3
-"""Cria artefatos descartáveis e confere as assinaturas, sem segredos da conta."""
-from pathlib import Path
+"""Teste isolado com chaves descartáveis. Não acessa o GitHub."""
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from update_keys import authorize, openssl, policy, public, require, verify
 
-def run(*args, **kwargs):
-    return subprocess.run(args, stdout=subprocess.PIPE, check=True, **kwargs).stdout
+script = Path(__file__).resolve().with_name("sign-updates.py")
+targets = ["windows-x64.exe", "linux-x64.AppImage", "macos-universal.zip"]
 
-with tempfile.TemporaryDirectory() as folder:
-    root = Path(folder)
-    key = root / "test.pem"
-    run("openssl", "genpkey", "-algorithm", "Ed25519", "-out", key)
-    pub = run("openssl", "pkey", "-in", key, "-pubout", "-outform", "DER")[-32:].hex()
-    pem = root / "pub.pem"
-    run("openssl", "pkey", "-in", key, "-pubout", "-out", pem)
-    for target in ["windows-x64.exe", "linux-x64.AppImage", "macos-universal.zip"]:
-        (root / ("update-" + target)).write_bytes(b"fixture")
-    env = dict(os.environ, INFINITYFS_UPDATE_PUBLIC_KEY=pub, INFINITYFS_UPDATE_PRIVATE_KEY=key.read_text())
-    script = Path(__file__).with_name("sign-updates.py")
-    run(sys.executable, script, folder, "v1.5.0", env=env)
-    for manifest in root.glob("*.json"):
-        obj = json.loads(manifest.read_text())
-        payload = root / "payload"
-        payload.write_text(obj["payload"])
-        sig = root / "sig"
-        sig.write_bytes(bytes.fromhex(obj["signature"]))
-        run("openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", pem, "-sigfile", sig, "-in", payload)
-    assert len(list(root.glob("*.json"))) == 3
-    for version, public in [("v1.5.0-beta", pub), ("v1.5.0", "00"*32)]:
-        r = subprocess.run([sys.executable, script, folder, version],
-                           env=dict(env, INFINITYFS_UPDATE_PUBLIC_KEY=public), stderr=subprocess.PIPE)
-        assert r.returncode != 0
-    print("OpenSSL: 3 assinaturas verificadas, 2 entradas inválidas recusadas")
+
+def run(key, tag="v1.5.0", valid=True):
+    r = subprocess.run([sys.executable, script, dist, tag], cwd=folder,
+                       env=dict(os.environ, INFINITYFS_MLDSA_OPERATOR_PEM=key.read_text()),
+                       stderr=subprocess.PIPE)
+    if valid:
+        r.check_returncode()
+    else:
+        require(r.returncode != 0, "assinatura indevida")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    dist = folder / "dist"
+    dist.mkdir()
+    for target in targets:
+        (dist / ("update-" + target)).write_bytes(b"fixture")
+    root, a, b, c = (folder / f"{n}.pem" for n in ["root", "a", "b", "c"])
+    for key in (root, a, b, c):
+        openssl("genpkey", "-algorithm", "ML-DSA-65", "-out", key)
+        key.with_suffix(".hex").write_text(public(key))
+    current = folder / "updates"
+    authorize(root, a.with_suffix(".hex"), current, "1.4.0", "1.9.9", 30)
+    run(a)
+    run(a, "v1.5.0-beta", False)
+    run(a, "v2.0.0", False)
+    run(b, valid=False)
+    run(root, valid=False)
+    for target in targets:
+        data = verify((dist / ("update-" + target + ".json")).read_bytes(), public(a))
+        require(data["epoch"] == 1 and data["target"] == target, "manifesto inválido")
+    old = folder / "old"
+    current.rename(old)
+    authorize(root, b.with_suffix(".hex"), current, "1.5.0", "1.9.9", 30, old)
+    run(a, valid=False)
+    run(b)
+    require(policy(current)["retire_before"] == 1, "rotação inválida")
+    previous = folder / "previous"
+    current.rename(previous)
+    authorize(root, c.with_suffix(".hex"), current, "1.5.0", "1.9.9", 30, previous, True)
+    run(b, valid=False)
+    run(c)
+    require(policy(current)["retire_before"] == 3, "revogação inválida")
+    for filename in ["root.hex", "delegation.json"]:
+        (dist / filename).write_bytes((current / filename).read_bytes())
+    tampered = json.loads((current / "delegation.json").read_text())
+    tampered["payload"] = tampered["payload"].replace("1.9.9", "9.9.9")
+    (current / "delegation.json").write_text(json.dumps(tampered))
+    run(c, valid=False)
+    print("ML-DSA-65: três plataformas, rotação, revogação, chave e política inválidas verificadas")
     if "--rust" in sys.argv:
-        subprocess.run(["cargo", "test", "-p", "infinityfs-gui", "openssl_fixture"],
-                       env=dict(os.environ, INFINITYFS_FIXTURE=folder, INFINITYFS_FIXTURE_PUBLIC=pub), check=True)
+        subprocess.run(["cargo", "test", "--locked", "-p", "infinityfs-gui", "openssl_fixture"],
+                       env=dict(os.environ, INFINITYFS_FIXTURE=str(dist)), check=True)
