@@ -1,6 +1,6 @@
 # Histórico de mudanças
 
-## [1.3.0](docs/uploads.md) — versão em desenvolvimento
+## [1.3.0](docs/uploads.md) — 18/12/2026
 
 ### Envio de arquivos
 
