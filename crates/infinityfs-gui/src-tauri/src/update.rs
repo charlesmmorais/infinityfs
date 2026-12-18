@@ -192,7 +192,8 @@ async fn download(requested: String) -> Result<()> {
     if dest.exists() {
         // Interrupção depois do rename e antes da troca do estado.
         ensure!(state.active.as_ref() != Some(&requested) && state.previous.as_ref() != Some(&requested), "active");
-        fs::rename(&dest, tmp.path().join("interrupted"))?;
+        let old = tempfile::tempdir_in(&root)?;
+        fs::rename(&dest, old.path().join("interrupted"))?;
     }
     fs::rename(tmp.path(), dest)?;
     state.pending = Some(requested);
@@ -335,11 +336,17 @@ pub fn dispatch() -> Result<bool> {
 }
 
 /// O frontend já recebeu a primeira resposta válida do monitor.
+pub fn is_child() -> bool {
+    std::env::var(CHILD).as_deref() == Ok(VERSION)
+}
+
 #[tauri::command]
-pub fn update_ready() -> Result<(), String> {
+pub fn update_ready(app: tauri::AppHandle) -> Result<(), String> {
+    static START: std::sync::Once = std::sync::Once::new();
     if std::env::var(CHILD).as_deref() == Ok(VERSION) {
         let root = directory().map_err(|_| "directory")?;
         fs::write(root.join(VERSION).join("ready"), b"ok").map_err(|_| "ready")?;
+        START.call_once(|| { tauri::async_runtime::spawn(crate::startup::auto_open(app)); });
     }
     Ok(())
 }
@@ -348,6 +355,16 @@ pub fn update_ready() -> Result<(), String> {
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn openssl_fixture() {
+        let Ok(dir) = std::env::var("INFINITYFS_FIXTURE") else { return };
+        let pk = hex::decode(std::env::var("INFINITYFS_FIXTURE_PUBLIC").unwrap()).unwrap();
+        let path = Path::new(&dir).join(format!("update-{}", target()));
+        let bytes = fs::read(format!("{}.json", path.display())).unwrap();
+        let m = signed(&bytes, &pk, target()).unwrap();
+        check_file(&path, &m).unwrap();
+    }
 
     fn envelope(key: &Ed25519KeyPair, version: &str) -> Vec<u8> {
         let payload = serde_json::json!({

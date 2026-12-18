@@ -1,3 +1,4 @@
+import { useUpdates } from "./Updates";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage, LogEntry, Status } from "./api";
@@ -72,6 +73,7 @@ export default function App() {
   const { status, log, history, refresh } = useMonitor();
   const [exiting, setExiting] = useState(false);
   const toast = useToast();
+  const updates = useUpdates(status !== null);
 
   // Menu da bandeja no idioma da interface.
   useEffect(() => {
@@ -116,7 +118,7 @@ export default function App() {
       {status.repo ? (
         <Workspace status={status} log={log} history={history} refresh={refresh} />
       ) : (
-        <RepoPicker onOpened={refresh} />
+        <RepoPicker updates={updates} onOpened={refresh} />
       )}
       {exiting && (
         <Modal title={t("Saindo do InfinityFS")}>

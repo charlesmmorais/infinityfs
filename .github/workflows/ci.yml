@@ -118,3 +118,6 @@ jobs:
         run: cargo clippy -p infinityfs-gui --all-targets -- -D warnings
       - name: Testes
         run: cargo test -p infinityfs-gui
+      - name: Conferir interoperabilidade OpenSSL e Rust
+        if: runner.os == 'Linux'
+        run: python3 ../../scripts/test-signing.py --rust

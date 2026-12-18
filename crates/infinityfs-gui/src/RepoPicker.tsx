@@ -21,7 +21,7 @@ function loadExtra(): string[] {
   }
 }
 
-export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
+export default function RepoPicker({ onOpened, updates }: { onOpened: () => void; updates: import("react").ReactNode }) {
   const [repos, setRepos] = useState<RepoInfo[] | null>(null);
   const [extra, setExtra] = useState<string[]>(loadExtra);
   const [creating, setCreating] = useState(false);
@@ -85,6 +85,7 @@ export default function RepoPicker({ onOpened }: { onOpened: () => void }) {
           <p className="muted">{t("Sistema de arquivos virtual, criptografado e independente de provedor")}</p>
         </div>
         <span className="grow" />
+        {updates}
         <LanguageSelect />
       </div>
 

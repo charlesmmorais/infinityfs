@@ -135,7 +135,9 @@ fn main() {
             if !std::env::args().any(|a| a == startup::AUTOSTART_ARG) {
                 startup::show_main(&handle);
             }
-            tauri::async_runtime::spawn(startup::auto_open(handle));
+            if !update::is_child() {
+                tauri::async_runtime::spawn(startup::auto_open(handle));
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
