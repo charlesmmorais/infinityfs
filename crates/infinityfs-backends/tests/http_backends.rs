@@ -239,6 +239,7 @@ async fn real_s3_from_env() {
     })
     .unwrap();
     exercise(&b).await;
+    parallel_roundtrip(Box::new(b)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -247,4 +248,25 @@ async fn real_webdav_from_env() {
     let f: Vec<&str> = spec.split('|').collect();
     let b = WebDavBackend::new(WebDavConfig { url: f[0].into(), username: f[1].into(), password: f[2].into() }).unwrap();
     exercise(&b).await;
+    parallel_roundtrip(Box::new(b)).await;
+}
+
+async fn parallel_roundtrip(backend: Box<dyn StorageBackend>) {
+    use infinityfs_core::{Chunker, Engine, EngineOptions, MetadataStore, VersionPolicy};
+
+    let options = EngineOptions { chunk_size: 8192, chunker: Chunker::FastCdc, compression_level: Some(1) };
+    let engine = Engine::init(MetadataStore::open_in_memory().unwrap(), backend, Some("test-only"), options)
+        .unwrap()
+        .with_upload_parallel(4);
+    engine.set_version_policy(VersionPolicy { keep: 0, max_days: 0 }).unwrap();
+    let data: Vec<u8> = (0..12).flat_map(|i| std::iter::repeat_n(i, 8192)).collect();
+    let (_, first) = engine.put_bytes(&data, "/original").await.unwrap();
+    assert!(first.chunks - first.deduplicated >= 4);
+    assert_eq!(engine.get_bytes("/original").await.unwrap(), data);
+    let (_, second) = engine.put_bytes(&data, "/copy").await.unwrap();
+    assert_eq!(second.uploaded_bytes, 0);
+    engine.delete("/original").unwrap();
+    assert_eq!(engine.gc().await.unwrap().0, 0);
+    engine.delete("/copy").unwrap();
+    assert_eq!(engine.gc().await.unwrap().0, first.chunks - first.deduplicated);
 }

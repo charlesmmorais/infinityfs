@@ -125,7 +125,6 @@ impl Engine {
                 let meta = self.meta.clone();
                 let data = chunk.to_vec();
                 jobs.spawn(async move {
-                    let _permit = permit;
                     let _guard = lock.lock().await;
                     let size = data.len() as u64;
                     let db = || meta.lock().unwrap_or_else(|e| e.into_inner());
@@ -134,8 +133,11 @@ impl Engine {
                     }
                     let id = codec.chunk_id(&hash);
                     let name = id.clone();
-                    let blob = tokio::task::spawn_blocking(move || codec.encode(&data, &name))
-                        .await.map_err(task_error)??;
+                    // A tarefa bloqueante pode sobreviver ao cancelamento do leitor.
+                    // Mantenha a vaga até ela liberar a cópia de entrada.
+                    let (_permit, blob) = tokio::task::spawn_blocking(move || (permit, codec.encode(&data, &name)))
+                        .await.map_err(task_error)?;
+                    let blob = blob?;
                     let stored = blob.len() as u64;
                     let start = Instant::now();
                     let reference = backend.put(&id, blob).await?;
