@@ -11,6 +11,7 @@ mod error;
 mod files;
 mod startup;
 mod state;
+mod update;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -68,6 +69,7 @@ fn quit_app(app: &AppHandle) {
 }
 
 fn main() {
+    if update::dispatch().unwrap_or(false) { return; }
     // Um runtime Tokio multithread próprio: a camada virtual usa `block_on`
     // a partir das threads do WinFsp/FUSE e de `spawn_blocking`.
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime do Tokio");
@@ -119,6 +121,11 @@ fn main() {
             startup::startup_settings,
             startup::set_startup,
             startup::take_notice,
+            update::update_info,
+            update::update_ready,
+            update::check_update,
+            update::stage_update,
+            update::undo_update,
             set_tray_labels,
         ])
         .setup(|app| {

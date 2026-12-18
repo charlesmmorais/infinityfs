@@ -21,6 +21,14 @@ mount = ["infinityfs-app/mount"]
 macfuse = ["mount", "infinityfs-app/macfuse"]
 
 [dependencies]
+dirs = "6"
+hex = "0.4"
+ring = "0.17"
+semver = "1"
+sha2 = "0.10"
+tempfile = "3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 infinityfs-app.workspace = true
 infinityfs-core.workspace = true
 infinityfs-backends.workspace = true
