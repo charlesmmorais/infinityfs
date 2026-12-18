@@ -2,7 +2,8 @@
 use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, process::Command, time::Duration};
 
 use anyhow::{anyhow, ensure, Context, Result};
-use ring::signature::{UnparsedPublicKey, ED25519};
+mod trust;
+use trust::{public_key, Policy};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,7 +12,6 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ROOT: &str = "https://github.com/charlesmmorais/infinityfs/releases";
 const MAX: u64 = 256 * 1024 * 1024;
 const CHILD: &str = "INFINITYFS_UPDATE_CHILD";
-const KEY: Option<&str> = option_env!("INFINITYFS_UPDATE_PUBLIC_KEY");
 
 fn target() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -22,21 +22,10 @@ fn target() -> &'static str {
     }
 }
 
-fn public_key() -> Result<[u8; 32]> {
-    ensure!(!target().is_empty(), "platform");
-    hex::decode(KEY.context("key")?)?.try_into().map_err(|_| anyhow!("key"))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope {
-    payload: String,
-    signature: String,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
+    epoch: u64,
     product: String,
     version: String,
     target: String,
@@ -48,18 +37,6 @@ fn stable(s: &str) -> Result<Version> {
     let v = Version::parse(s)?;
     ensure!(v.pre.is_empty() && v.build.is_empty() && v.to_string() == s, "version");
     Ok(v)
-}
-
-fn signed(bytes: &[u8], key: &[u8], platform: &str) -> Result<Manifest> {
-    ensure!(bytes.len() <= 8192, "metadata");
-    let e: Envelope = serde_json::from_slice(bytes)?;
-    UnparsedPublicKey::new(&ED25519, key).verify(e.payload.as_bytes(), &hex::decode(e.signature)?)
-        .map_err(|_| anyhow!("signature"))?;
-    let m: Manifest = serde_json::from_str(&e.payload)?;
-    ensure!(m.product == "io.github.charlesmmorais.infinityfs/gui/1" && m.target == platform, "target");
-    stable(&m.version)?;
-    ensure!((1..=MAX).contains(&m.bytes) && m.sha256.len() == 64 && hex::decode(&m.sha256)?.len() == 32, "size/hash");
-    Ok(m)
 }
 
 fn check_file(path: &Path, m: &Manifest) -> Result<()> {
@@ -77,7 +54,7 @@ fn check_file(path: &Path, m: &Manifest) -> Result<()> {
 }
 
 fn directory() -> Result<PathBuf> {
-    let p = dirs::data_local_dir().context("data")?.join("io.github.charlesmmorais.infinityfs").join("updates-v1");
+    let p = dirs::data_local_dir().context("data")?.join("io.github.charlesmmorais.infinityfs").join("updates-mldsa65-v1");
     fs::create_dir_all(&p)?;
     Ok(p)
 }
@@ -153,23 +130,33 @@ fn client() -> Result<reqwest::Client> {
         .timeout(Duration::from_secs(300)).user_agent("InfinityFS-Updater").build()?)
 }
 
-async fn metadata(client: &reqwest::Client) -> Result<Option<(Vec<u8>, Manifest)>> {
-    let url = format!("{ROOT}/latest/download/update-{}.json", target());
+async fn read_metadata(client: &reqwest::Client, url: String) -> Result<Option<Vec<u8>>> {
     let mut r = client.get(url).send().await?;
     if r.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
     ensure!(r.status().is_success(), "HTTP");
     let mut raw = Vec::new();
     while let Some(b) = r.chunk().await? {
-        ensure!(raw.len() + b.len() <= 8192, "metadata");
+        ensure!(raw.len() + b.len() <= trust::LIMIT, "metadata");
         raw.extend_from_slice(&b);
     }
-    let m = signed(&raw, &public_key()?, target())?;
-    Ok(Some((raw, m)))
+    Ok(Some(raw))
+}
+
+async fn metadata(client: &reqwest::Client) -> Result<Option<(Vec<u8>, Vec<u8>, Manifest)>> {
+    let key = public_key()?;
+    // Independente das releases: a raiz pode revogar uma chave sem publicar um binário.
+    let url = "https://raw.githubusercontent.com/charlesmmorais/infinityfs/main/updates/delegation.json";
+    let delegation = read_metadata(client, url.into()).await?.context("delegation")?;
+    let policy = trust::accept(&directory()?, &key, &delegation)?;
+    let url = format!("{ROOT}/latest/download/update-{}.json", target());
+    let Some(raw) = read_metadata(client, url).await? else { return Ok(None) };
+    let m = policy.manifest(&raw, target())?;
+    Ok(Some((delegation, raw, m)))
 }
 
 async fn download(requested: String) -> Result<()> {
     let client = client()?;
-    let (raw, m) = metadata(&client).await?.context("missing")?;
+    let (delegation, raw, m) = metadata(&client).await?.context("missing")?;
     let root = directory()?;
     ensure!(requested == m.version && State::load(&root)?.eligible(&requested)?, "version");
     let url = format!("{ROOT}/download/v{}/update-{}", m.version, target());
@@ -188,6 +175,9 @@ async fn download(requested: String) -> Result<()> {
     check_file(&path, &m)?;
     fs::write(tmp.path().join("manifest.json"), raw)?;
     let _guard = lock(&root)?;
+    let key = public_key()?;
+    trust::current(&root, &key)?.permits(&Policy::parse(&delegation, &key)?, true)?;
+    fs::write(tmp.path().join("delegation.json"), delegation)?;
     let mut state = State::load(&root)?;
     ensure!(state.eligible(&requested)?, "version");
     let dest = root.join(&requested);
@@ -222,7 +212,7 @@ pub fn update_info() -> Result<Info, String> {
 pub async fn check_update() -> Result<Option<String>, String> {
     let result: Result<Option<String>> = async {
         public_key()?;
-        let Some((_, m)) = metadata(&client()?).await? else { return Ok(None) };
+        let Some((_, _, m)) = metadata(&client()?).await? else { return Ok(None) };
         Ok(State::load(&directory()?)?.eligible(&m.version)?.then_some(m.version))
     }.await;
     result.map_err(|_| "check".into())
@@ -272,10 +262,12 @@ fn executable(path: &Path) -> Result<PathBuf> {
     Ok(dest.join("Contents/MacOS/infinityfs-gui"))
 }
 
-fn launch(root: &Path, version: &str, trial: bool, key: &[u8]) -> Result<bool> {
+fn launch(root: &Path, version: &str, trial: bool, key: &[u8], current: &Policy) -> Result<bool> {
     ensure!(stable(version)? > stable(VERSION)?, "downgrade");
     let dir = root.join(version);
-    let m = signed(&fs::read(dir.join("manifest.json"))?, key, target())?;
+    let issued = Policy::parse(&fs::read(dir.join("delegation.json"))?, key)?;
+    current.permits(&issued, trial)?;
+    let m = issued.manifest(&fs::read(dir.join("manifest.json"))?, target())?;
     ensure!(m.version == version, "version");
     let path = dir.join(target());
     check_file(&path, &m)?;
@@ -319,11 +311,12 @@ pub fn dispatch() -> Result<bool> {
     let root = directory()?;
     // Um segundo atalho deve só ativar a janela existente. Nunca consome uma atualização.
     if running(&root).is_err() { return Ok(false); }
-    dispatch_at(&root, &public_key()?)
+    let key = public_key()?;
+    let Ok(_guard) = lock(&root) else { return Ok(true) };
+    dispatch_at(&root, &key, &trust::current(&root, &key)?)
 }
 
-fn dispatch_at(root: &Path, key: &[u8]) -> Result<bool> {
-    let Ok(_guard) = lock(root) else { return Ok(true) };
+fn dispatch_at(root: &Path, key: &[u8], current: &Policy) -> Result<bool> {
     let mut s = State::load(root)?;
     s.start();
     s.save(root)?;
@@ -335,7 +328,7 @@ fn dispatch_at(root: &Path, key: &[u8]) -> Result<bool> {
             s.save(root)?;
             break;
         }
-        match launch(root, &v, s.trial, key) {
+        match launch(root, &v, s.trial, key, current) {
             Ok(true) => {
                 if s.trial {
                     s.confirm();
@@ -372,29 +365,72 @@ pub fn update_ready(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use fips204::{ml_dsa_65::KG, traits::{KeyGen, SerDes, Signer}};
+
+    fn pk(seed: u8) -> Vec<u8> {
+        KG::keygen_from_seed(&[seed; 32]).0.into_bytes().to_vec()
+    }
+
+    fn sign(seed: u8, body: serde_json::Value) -> Vec<u8> {
+        let sk = KG::keygen_from_seed(&[seed; 32]).1;
+        let payload = body.to_string();
+        let sig = sk.try_sign_with_seed(&[0; 32], payload.as_bytes(), &[]).unwrap();
+        serde_json::json!({"payload":payload,"signature":hex::encode(sig)}).to_string().into_bytes()
+    }
+
+    fn delegation(epoch: u64, floor: u64, operator: u8, expires: u64) -> Vec<u8> {
+        sign(1, serde_json::json!({
+            "role":"io.github.charlesmmorais.infinityfs/delegation/ml-dsa-65/1",
+            "epoch":epoch,"retire_before":floor,"operator":hex::encode(pk(operator)),
+            "expires":expires,"first":"1.4.0","last":"1.9.9"
+        }))
+    }
+
+    fn package(seed: u8, version: &str, data: &[u8]) -> Vec<u8> {
+        sign(seed, serde_json::json!({
+            "product":"io.github.charlesmmorais.infinityfs/gui/ml-dsa-65/2",
+            "epoch":1, "target":target(), "version":version,
+            "bytes":data.len(), "sha256":hex::encode(Sha256::digest(data))
+        }))
+    }
 
     #[test]
     fn openssl_fixture() {
         let Ok(dir) = std::env::var("INFINITYFS_FIXTURE") else { return };
-        let pk = hex::decode(std::env::var("INFINITYFS_FIXTURE_PUBLIC").unwrap()).unwrap();
-        let path = Path::new(&dir).join(format!("update-{}", target()));
-        let bytes = fs::read(format!("{}.json", path.display())).unwrap();
-        let m = signed(&bytes, &pk, target()).unwrap();
-        check_file(&path, &m).unwrap();
+        let dir = Path::new(&dir);
+        let key = hex::decode(fs::read_to_string(dir.join("root.hex")).unwrap().trim()).unwrap();
+        let p = Policy::parse(&fs::read(dir.join("delegation.json")).unwrap(), &key).unwrap();
+        p.permits(&p, true).unwrap();
+        for name in ["windows-x64.exe", "linux-x64.AppImage", "macos-universal.zip"] {
+            let path = dir.join(format!("update-{name}"));
+            let bytes = fs::read(format!("{}.json", path.display())).unwrap();
+            check_file(&path, &p.manifest(&bytes, name).unwrap()).unwrap();
+        }
     }
 
-    fn envelope(key: &Ed25519KeyPair, version: &str) -> Vec<u8> {
-        package(key, version, b"test")
-    }
-
-    fn package(key: &Ed25519KeyPair, version: &str, data: &[u8]) -> Vec<u8> {
-        let payload = serde_json::json!({
-            "product": "io.github.charlesmmorais.infinityfs/gui/1", "target": target(), "version": version,
-            "bytes": data.len(), "sha256": hex::encode(Sha256::digest(data))
-        }).to_string();
-        let signature = hex::encode(key.sign(payload.as_bytes()).as_ref());
-        serde_json::json!({"payload":payload,"signature":signature}).to_string().into_bytes()
+    #[test]
+    fn rotation_revocation_and_rollback_floor() {
+        let root = pk(1);
+        let make = |epoch, floor, seed, expiry| Policy::parse(&delegation(epoch, floor, seed, expiry), &root).unwrap();
+        let a = make(1, 1, 2, 4102444800);
+        let b = make(2, 1, 3, 4102444800);
+        let c = make(3, 3, 4, 4102444800);
+        a.successor(&b).unwrap();
+        b.successor(&c).unwrap();
+        b.permits(&a, false).unwrap();
+        assert!(b.permits(&a, true).is_err());
+        assert!(c.permits(&a, false).is_err());
+        assert!(c.permits(&b, false).is_err());
+        assert!(c.successor(&a).is_err());
+        assert!(c.successor(&make(4, 1, 5, 4102444800)).is_err());
+        assert!(a.successor(&make(1, 1, 3, 4102444800)).is_err());
+        assert!(a.successor(&make(2, 1, 2, 4102444800)).is_err());
+        let expired = make(1, 1, 2, 1);
+        assert!(expired.permits(&expired, true).is_err());
+        assert!(Policy::parse(&delegation(1,1,1,4102444800), &root).is_err());
+        assert!(Policy::parse(&delegation(1,1,2,4102444800), &pk(2)).is_err());
+        assert!(b.manifest(&package(2, "1.5.0", b"test"), target()).is_err());
+        assert!(a.manifest(&package(1, "1.5.0", b"test"), target()).is_err());
     }
 
     #[cfg(target_os = "linux")]
@@ -402,41 +438,43 @@ mod tests {
     fn runs_signed_candidate_and_falls_back_after_startup_failure() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let key = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
-        let pk = key.public_key().as_ref();
+        let root_key = pk(1);
+        let auth = delegation(1, 1, 2, 4102444800);
+        let policy = Policy::parse(&auth, &root_key).unwrap();
         let good = b"#!/bin/sh\ntouch \"$(dirname \"$0\")/ready\"\n";
         let bad = b"#!/bin/sh\nexit 1\n";
         for (version, bytes) in [("1.5.0", &good[..]), ("1.6.0", &bad[..])] {
             let dir = root.join(version);
             fs::create_dir(&dir).unwrap();
             fs::write(dir.join(target()), bytes).unwrap();
-            fs::write(dir.join("manifest.json"), package(&key, version, bytes)).unwrap();
+            fs::write(dir.join("delegation.json"), &auth).unwrap();
+            fs::write(dir.join("manifest.json"), package(2, version, bytes)).unwrap();
             let mut state = State::load(root).unwrap();
             state.pending = Some(version.into());
             state.save(root).unwrap();
-            assert!(dispatch_at(root, pk).unwrap());
+            assert!(dispatch_at(root, &root_key, &policy).unwrap());
             let state = State::load(root).unwrap();
             assert_eq!(state.active.as_deref(), Some("1.5.0"));
             assert!(!state.trial);
         }
         assert_eq!(State::load(root).unwrap().failed.as_deref(), Some("1.6.0"));
         fs::write(root.join("1.5.0").join(target()), b"invalid").unwrap();
-        assert!(!dispatch_at(root, pk).unwrap());
+        assert!(!dispatch_at(root, &root_key, &policy).unwrap());
         assert!(State::load(root).unwrap().active.is_none());
     }
 
     #[test]
     fn rejects_wrong_key_target_payload_and_package() {
-        let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
-        let pk = key.public_key().as_ref();
-        let raw = envelope(&key, "1.5.0");
-        let m = signed(&raw, pk, target()).unwrap();
-        assert!(signed(&raw, &[4; 32], target()).is_err());
-        assert!(signed(&raw, pk, "other").is_err());
-        let edited = String::from_utf8(raw).unwrap().replace("1.5.0", "2.0.0");
-        assert!(signed(edited.as_bytes(), pk, target()).is_err());
-        for v in ["../2", "1.4.1-beta", "1.4.1+dev"] {
-            assert!(signed(&envelope(&key, v), pk, target()).is_err());
+        let root_key = pk(1);
+        let auth = delegation(1, 1, 2, 4102444800);
+        let policy = Policy::parse(&auth, &root_key).unwrap();
+        let raw = package(2, "1.5.0", b"test");
+        let m = policy.manifest(&raw, target()).unwrap();
+        assert!(policy.manifest(&raw, "other").is_err());
+        let edited = String::from_utf8(raw).unwrap().replace("1.5.0", "1.5.1");
+        assert!(policy.manifest(edited.as_bytes(), target()).is_err());
+        for v in ["../2", "1.4.1-beta", "1.4.1+dev", "1.3.9", "2.0.0"] {
+            assert!(policy.manifest(&package(2, v, b"test"), target()).is_err());
         }
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("file");

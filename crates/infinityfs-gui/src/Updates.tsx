@@ -71,7 +71,7 @@ export function useUpdates(ready: boolean) {
         const current = await info();
         if (stopped || working) return;
         setData(current);
-        if (!current.enabled || mode === "off" || current.pending) return;
+        if (!current.enabled || mode === "off") return;
         const last = Number(localStorage.getItem(key + ".last"));
         if (last && Date.now() >= last && Date.now() - last < 86400000) return;
         localStorage.setItem(key + ".last", String(Date.now()));
