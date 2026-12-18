@@ -913,16 +913,18 @@ impl MetadataStore {
     pub fn delete_versions_of(&mut self, path: &str) -> Result<u64> {
         let path = normalize_path(path)?;
         let tx = self.conn.transaction()?;
-        let ids: Vec<i64> = {
-            let mut stmt = tx.prepare("SELECT id FROM versions WHERE path = ?1")?;
-            let rows = stmt.query_map([&path], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        for id in &ids {
-            drop_version(&tx, *id)?;
-        }
+        // Soma todas as ocorrências do caminho antes de apagar as versões.
+        // O ON DELETE CASCADE remove os vínculos na mesma transação.
+        tx.execute(
+            "UPDATE chunks SET refcount = refcount - used.n \
+             FROM (SELECT chunk_hash, COUNT(*) AS n FROM version_chunks \
+                   WHERE version_id IN (SELECT id FROM versions WHERE path = ?1) \
+                   GROUP BY chunk_hash) AS used WHERE chunks.hash = used.chunk_hash",
+            [&path],
+        )?;
+        let removed = tx.execute("DELETE FROM versions WHERE path = ?1", [&path])?;
         tx.commit()?;
-        Ok(ids.len() as u64)
+        Ok(removed as u64)
     }
 
     // ---- estatísticas -------------------------------------------------------
@@ -1039,9 +1041,9 @@ fn prune_path(conn: &Connection, path: &str, policy: VersionPolicy) -> Result<u6
 
 fn drop_version(conn: &Connection, id: i64) -> Result<()> {
     conn.execute(
-        "UPDATE chunks SET refcount = refcount - \
-           (SELECT COUNT(*) FROM version_chunks vc WHERE vc.version_id = ?1 AND vc.chunk_hash = chunks.hash) \
-         WHERE hash IN (SELECT chunk_hash FROM version_chunks WHERE version_id = ?1)",
+        "UPDATE chunks SET refcount = refcount - used.n \
+         FROM (SELECT chunk_hash, COUNT(*) AS n FROM version_chunks WHERE version_id = ?1 GROUP BY chunk_hash) AS used \
+         WHERE chunks.hash = used.chunk_hash",
         [id],
     )?;
     conn.execute("DELETE FROM version_chunks WHERE version_id = ?1", [id])?;
@@ -1053,9 +1055,9 @@ fn drop_version(conn: &Connection, id: i64) -> Result<()> {
 /// (um mesmo bloco pode aparecer várias vezes no mesmo arquivo).
 fn release_file(conn: &Connection, file_id: i64) -> Result<()> {
     conn.execute(
-        "UPDATE chunks SET refcount = refcount - \
-           (SELECT COUNT(*) FROM file_chunks fc WHERE fc.file_id = ?1 AND fc.chunk_hash = chunks.hash) \
-         WHERE hash IN (SELECT chunk_hash FROM file_chunks WHERE file_id = ?1)",
+        "UPDATE chunks SET refcount = refcount - used.n \
+         FROM (SELECT chunk_hash, COUNT(*) AS n FROM file_chunks WHERE file_id = ?1 GROUP BY chunk_hash) AS used \
+         WHERE chunks.hash = used.chunk_hash",
         [file_id],
     )?;
     conn.execute("DELETE FROM file_chunks WHERE file_id = ?1", [file_id])?;
@@ -1100,6 +1102,27 @@ mod tests {
         assert_eq!(m.get_chunk("h2").unwrap().unwrap().refcount, 0);
         let orphans: Vec<_> = m.orphan_chunks().unwrap().into_iter().map(|c| c.hash).collect();
         assert_eq!(orphans, vec!["h2"]);
+    }
+
+    #[test]
+    fn purge_counts_duplicates_across_versions_and_preserves_other_paths() {
+        let mut m = MetadataStore::open_in_memory().unwrap();
+        for h in ["x", "y"] {
+            m.add_chunk(h, h, h, 1, 1).unwrap();
+        }
+        for path in ["/a", "/ab"] {
+            m.commit_file(path, 2, "xx", &["x".into(), "x".into()]).unwrap();
+            m.commit_file(path, 2, "xy", &["x".into(), "y".into()]).unwrap();
+            m.commit_file(path, 1, "y", &["y".into()]).unwrap();
+        }
+        assert_eq!(m.delete_versions_of("/A").unwrap(), 2);
+        assert_eq!(m.delete_versions_of("/a").unwrap(), 0);
+        assert_eq!(m.list_versions("/ab").unwrap().len(), 2);
+        assert_eq!(m.get_chunk("x").unwrap().unwrap().refcount, 3);
+        assert_eq!(m.get_chunk("y").unwrap().unwrap().refcount, 3);
+        assert_eq!(m.delete_versions_of("/ab").unwrap(), 2);
+        assert_eq!(m.get_chunk("x").unwrap().unwrap().refcount, 0);
+        assert_eq!(m.get_chunk("y").unwrap().unwrap().refcount, 2);
     }
 
     #[test]
