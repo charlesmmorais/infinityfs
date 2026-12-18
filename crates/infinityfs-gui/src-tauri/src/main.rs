@@ -70,6 +70,7 @@ fn quit_app(app: &AppHandle) {
 
 fn main() {
     if update::dispatch().unwrap_or(false) { return; }
+    let _instance = update::instance_guard();
     // Um runtime Tokio multithread próprio: a camada virtual usa `block_on`
     // a partir das threads do WinFsp/FUSE e de `spawn_blocking`.
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime do Tokio");

@@ -146,6 +146,8 @@ impl State {
 }
 
 fn client() -> Result<reqwest::Client> {
+    // Mesmo provedor TLS dos backends HTTP, inclusive em instalações sem NASM.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     Ok(reqwest::Client::builder().https_only(true).connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(300)).user_agent("InfinityFS-Updater").build()?)
@@ -270,10 +272,10 @@ fn executable(path: &Path) -> Result<PathBuf> {
     Ok(dest.join("Contents/MacOS/infinityfs-gui"))
 }
 
-fn launch(root: &Path, version: &str, trial: bool) -> Result<bool> {
+fn launch(root: &Path, version: &str, trial: bool, key: &[u8]) -> Result<bool> {
     ensure!(stable(version)? > stable(VERSION)?, "downgrade");
     let dir = root.join(version);
-    let m = signed(&fs::read(dir.join("manifest.json"))?, &public_key()?, target())?;
+    let m = signed(&fs::read(dir.join("manifest.json"))?, key, target())?;
     ensure!(m.version == version, "version");
     let path = dir.join(target());
     check_file(&path, &m)?;
@@ -300,35 +302,51 @@ fn launch(root: &Path, version: &str, trial: bool) -> Result<bool> {
     Err(anyhow!("timeout"))
 }
 
+fn running(root: &Path) -> Result<fs::File> {
+    let file = fs::File::options().create(true).truncate(false).read(true).write(true).open(root.join("running"))?;
+    file.try_lock().map_err(|_| anyhow!("running"))?;
+    Ok(file)
+}
+
+pub fn instance_guard() -> Option<fs::File> {
+    running(&directory().ok()?).ok()
+}
+
 pub fn dispatch() -> Result<bool> {
     if std::env::var(CHILD).as_deref() == Ok(VERSION) || public_key().is_err() {
         return Ok(false);
     }
     let root = directory()?;
-    let Ok(_guard) = lock(&root) else { return Ok(true) };
-    let mut s = State::load(&root)?;
+    // Um segundo atalho deve só ativar a janela existente. Nunca consome uma atualização.
+    if running(&root).is_err() { return Ok(false); }
+    dispatch_at(&root, &public_key()?)
+}
+
+fn dispatch_at(root: &Path, key: &[u8]) -> Result<bool> {
+    let Ok(_guard) = lock(root) else { return Ok(true) };
+    let mut s = State::load(root)?;
     s.start();
-    s.save(&root)?;
+    s.save(root)?;
     while let Some(v) = s.active.clone() {
         if stable(&v)? <= stable(VERSION)? {
             s.active = None;
             s.previous = None;
             s.trial = false;
-            s.save(&root)?;
+            s.save(root)?;
             break;
         }
-        match launch(&root, &v, s.trial) {
+        match launch(root, &v, s.trial, key) {
             Ok(true) => {
                 if s.trial {
                     s.confirm();
-                    s.save(&root)?;
+                    s.save(root)?;
                 }
                 return Ok(true);
             }
             Err(e) if e.to_string() == "timeout" => return Ok(true),
             _ => {
                 s.rollback();
-                s.save(&root)?;
+                s.save(root)?;
             }
         }
     }
@@ -367,12 +385,44 @@ mod tests {
     }
 
     fn envelope(key: &Ed25519KeyPair, version: &str) -> Vec<u8> {
+        package(key, version, b"test")
+    }
+
+    fn package(key: &Ed25519KeyPair, version: &str, data: &[u8]) -> Vec<u8> {
         let payload = serde_json::json!({
             "product": "io.github.charlesmmorais.infinityfs/gui/1", "target": target(), "version": version,
-            "bytes": 4, "sha256": hex::encode(Sha256::digest(b"test"))
+            "bytes": data.len(), "sha256": hex::encode(Sha256::digest(data))
         }).to_string();
         let signature = hex::encode(key.sign(payload.as_bytes()).as_ref());
         serde_json::json!({"payload":payload,"signature":signature}).to_string().into_bytes()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn runs_signed_candidate_and_falls_back_after_startup_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+        let pk = key.public_key().as_ref();
+        let good = b"#!/bin/sh\ntouch \"$(dirname \"$0\")/ready\"\n";
+        let bad = b"#!/bin/sh\nexit 1\n";
+        for (version, bytes) in [("1.5.0", &good[..]), ("1.6.0", &bad[..])] {
+            let dir = root.join(version);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join(target()), bytes).unwrap();
+            fs::write(dir.join("manifest.json"), package(&key, version, bytes)).unwrap();
+            let mut state = State::load(root).unwrap();
+            state.pending = Some(version.into());
+            state.save(root).unwrap();
+            assert!(dispatch_at(root, pk).unwrap());
+            let state = State::load(root).unwrap();
+            assert_eq!(state.active.as_deref(), Some("1.5.0"));
+            assert!(!state.trial);
+        }
+        assert_eq!(State::load(root).unwrap().failed.as_deref(), Some("1.6.0"));
+        fs::write(root.join("1.5.0").join(target()), b"invalid").unwrap();
+        assert!(!dispatch_at(root, pk).unwrap());
+        assert!(State::load(root).unwrap().active.is_none());
     }
 
     #[test]
