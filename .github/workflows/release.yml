@@ -1,17 +1,10 @@
-name: Release
-
-# Uma tag `v*` gera os pacotes de Windows, Linux e macOS e os anexa à release
-# da tag (criada se ainda não existir). Em pull requests que mexem neste
-# arquivo, só compila e guarda os pacotes como artefatos, para conferir.
+name: Publicar InfinityFS v1.3.0
 on:
   push:
-    tags: ["v*"]
-  pull_request:
-    paths: [".github/workflows/release.yml"]
-  workflow_dispatch:
+    branches: ["release/publish-v1.3.0"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,6 +22,9 @@ jobs:
       PKG_CONFIG_ALLOW_CROSS: "1"
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: 79f4f80faf8d9d248c8ce0bb3e04bf4c31084c8d
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -86,8 +82,7 @@ jobs:
           sudo mv /tmp/fuse-escondida/* "$lib"/
       - name: Juntar os pacotes
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          [[ "$GITHUB_REF_TYPE" == tag ]] || version="$(git rev-parse --short HEAD)"
+          version="1.3.0"
           dmg="$(ls target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)"
           cp "$dmg" "dist/InfinityFS_${version}_macos_universal.dmg"
           tar -czf "dist/infinityfs-cli_${version}_macos_universal.tar.gz" -C dist infinityfs
@@ -106,6 +101,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: 79f4f80faf8d9d248c8ce0bb3e04bf4c31084c8d
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -122,8 +120,7 @@ jobs:
         run: cargo build --release -p infinityfs-cli
       - name: Juntar os pacotes
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          [[ "$GITHUB_REF_TYPE" == tag ]] || version="$(git rev-parse --short HEAD)"
+          version="1.3.0"
           mkdir -p dist
           cp "$(ls target/release/bundle/nsis/*.exe | head -1)" "dist/InfinityFS_${version}_windows_x64-setup.exe"
           7z a "dist/infinityfs-cli_${version}_windows_x64.zip" ./target/release/infinityfs.exe
@@ -140,6 +137,9 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: 79f4f80faf8d9d248c8ce0bb3e04bf4c31084c8d
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -161,8 +161,7 @@ jobs:
         run: cargo build --release -p infinityfs-cli
       - name: Juntar os pacotes
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          [[ "$GITHUB_REF_TYPE" == tag ]] || version="$(git rev-parse --short HEAD)"
+          version="1.3.0"
           mkdir -p dist
           cp "$(ls target/release/bundle/deb/*.deb | head -1)" "dist/infinityfs_${version}_amd64.deb"
           cp "$(ls target/release/bundle/appimage/*.AppImage | head -1)" "dist/InfinityFS_${version}_x86_64.AppImage"
@@ -174,8 +173,9 @@ jobs:
           path: dist/*
 
   publish:
-    name: Publicar na release
-    if: github.ref_type == 'tag'
+    name: Publicar e verificar os pacotes
+    permissions:
+      contents: write
     needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     steps:
@@ -183,13 +183,49 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Anexar à release
+      - name: Conferir pacotes e publicar no commit integrado
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: 79f4f80faf8d9d248c8ce0bb3e04bf4c31084c8d
+          TAG: v1.3.0
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$TARGET"
+          for file in InfinityFS_1.3.0_macos_universal.dmg infinityfs-cli_1.3.0_macos_universal.tar.gz InfinityFS_1.3.0_windows_x64-setup.exe infinityfs-cli_1.3.0_windows_x64.zip infinityfs_1.3.0_amd64.deb InfinityFS_1.3.0_x86_64.AppImage infinityfs-cli_1.3.0_linux_x86_64.tar.gz; do
+            test -s "dist/$file"
+          done
+          test "$(find dist -type f | wc -l)" -eq 7
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cat > notes.md <<'NOTES'
+          ## Novidades
+
+          - Envio adaptativo de blocos com até quatro envios simultâneos por padrão no S3 e WebDAV, dois em disco local e um no Telegram. Use `INFINITYFS_UPLOAD_PARALLEL=1` para o modo sequencial.
+          - Deduplicação entre envios simultâneos, reaproveitamento de blocos após falhas e limpeza do histórico em lote no SQLite.
+          - Compatibilidade com o formato atual do repositório, sem migração.
+
+          ## Instalação
+
+          | Sistema | Interface gráfica | Linha de comando |
+          | --- | --- | --- |
+          | Windows x64 | Instalador .exe | .zip |
+          | Linux x86-64 | .deb ou AppImage | .tar.gz |
+          | macOS Intel e Apple Silicon | .dmg universal | .tar.gz universal |
+
+          O aplicativo para macOS usa assinatura ad hoc e não é notarizado pela Apple. Confira a integridade dos pacotes com `SHA256SUMS.txt`.
+
+          [Instalação e uso](https://github.com/charlesmmorais/infinityfs/blob/v1.3.0/README.md) · [Configuração e benchmark](https://github.com/charlesmmorais/infinityfs/blob/v1.3.0/docs/uploads.md) · [Alterações](https://github.com/charlesmmorais/infinityfs/pull/10)
+          NOTES
+          gh release create "$TAG" --target "$TARGET" --title "InfinityFS v1.3.0" --notes-file notes.md --latest dist/*
+      - name: Verificar versão pública e somas dos downloads
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          (cd dist && sha256sum * > SHA256SUMS.txt)
-          ls -l dist
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          set -euo pipefail
+          gh release view v1.3.0 --json url,isDraft,isPrerelease,tagName,assets --jq '{url,isDraft,isPrerelease,tagName,files:[.assets[].name]}'
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.3.0
+          test "$(gh api "repos/$GH_REPO/commits/v1.3.0" --jq .sha)" = 79f4f80faf8d9d248c8ce0bb3e04bf4c31084c8d
+          gh release download v1.3.0 -D verify
+          cmp dist/SHA256SUMS.txt verify/SHA256SUMS.txt
+          (cd verify && sha256sum --check SHA256SUMS.txt)
