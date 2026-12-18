@@ -4,6 +4,8 @@
 //! threads (`Arc<Engine>`), o que a unidade virtual precisa. O banco SQLite
 //! fica atrás de um `Mutex`, que nunca é mantido durante E/S de rede.
 
+mod pipeline;
+use pipeline::Pipeline;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,7 +17,7 @@ use tokio::sync::{OnceCell, Semaphore};
 use crate::activity::{Activity, TransferKind};
 use crate::backend::StorageBackend;
 use crate::cache::ChunkCache;
-use crate::chunker::{Chunker, Splitter, FASTCDC_MIN_CHUNK_SIZE};
+use crate::chunker::{Chunker, FASTCDC_MIN_CHUNK_SIZE};
 use crate::codec::{sha256_hex, ChunkCodec};
 use crate::disk_cache::DiskCache;
 use crate::keys::{random_salt, MasterKey};
@@ -141,9 +143,10 @@ impl ChunkMap {
 type InflightChunk = OnceCell<Arc<Vec<u8>>>;
 
 pub struct Engine {
-    meta: Mutex<MetadataStore>,
-    pub(crate) backend: Box<dyn StorageBackend>,
-    pub(crate) codec: ChunkCodec,
+    meta: Arc<Mutex<MetadataStore>>,
+    pub(crate) backend: Arc<dyn StorageBackend>,
+    pub(crate) codec: Arc<ChunkCodec>,
+    pipeline: Pipeline,
     pub(crate) chunk_size: usize,
     chunker: Chunker,
     cache: ChunkCache,
@@ -255,9 +258,10 @@ impl Engine {
         chunker: Chunker,
     ) -> Self {
         Self {
-            meta: Mutex::new(meta),
-            backend,
-            codec,
+            meta: Arc::new(Mutex::new(meta)),
+            pipeline: Pipeline::new(backend.name(), chunk_size, pipeline::configured_limit()),
+            backend: Arc::from(backend),
+            codec: Arc::new(codec),
             chunk_size,
             chunker,
             cache: ChunkCache::new(DEFAULT_CACHE_BYTES),
@@ -348,45 +352,18 @@ impl Engine {
     /// Como [`upload`](Self::upload), aparecendo no monitor de atividade com
     /// o nome `label` e o tamanho `total` (0 se desconhecido).
     pub async fn upload_tracked<R: AsyncRead + Unpin>(&self, mut reader: R, label: &str, total: u64) -> Result<Upload> {
-        let progress = self.activity.start(TransferKind::Upload, label, total);
-        let mut file_hash = Sha256::new();
-        let mut hashes = Vec::new();
-        let mut total: u64 = 0;
-        let mut stats = PutStats::default();
-        let mut splitter = Splitter::new(self.chunker, self.chunk_size);
+        self.run_pipeline(&mut reader, label, total).await
+    }
 
-        while let Some(chunk) = splitter.next(&mut reader).await? {
-            let n = chunk.len();
-            file_hash.update(chunk);
-            total += n as u64;
-            stats.chunks += 1;
+    /// Limita os envios por motor. Zero restaura o perfil automático do backend.
+    pub fn with_upload_parallel(mut self, n: usize) -> Self {
+        self.pipeline = Pipeline::new(self.backend.name(), self.chunk_size, n);
+        self
+    }
 
-            let hash = sha256_hex(chunk);
-            let exists = self.meta().get_chunk(&hash)?.is_some();
-            if exists {
-                stats.deduplicated += 1;
-                self.activity.deduplicated_chunk();
-            } else {
-                let remote_id = self.codec.chunk_id(&hash);
-                let blob = self.codec.encode(chunk, &remote_id)?;
-                let stored = blob.len() as u64;
-                let reference = self.backend.put(&remote_id, blob).await?;
-                let inserted = self.meta().add_chunk(&hash, &remote_id, &reference, n as u64, stored)?;
-                if inserted {
-                    stats.uploaded_bytes += stored;
-                    self.activity.uploaded_chunk(stored);
-                } else if reference != remote_id {
-                    // Outro envio concorrente registrou o mesmo bloco: descarta a cópia.
-                    // (Se o backend usa o próprio nome como referência, é o mesmo objeto.)
-                    let _ = self.backend.delete(&reference).await;
-                    stats.deduplicated += 1;
-                }
-            }
-            hashes.push(hash);
-            progress.advance(n as u64);
-        }
-
-        Ok(Upload { size: total, sha256: hex::encode(file_hash.finalize()), chunk_hashes: hashes, stats })
+    /// Teto efetivo após aplicar os limites do backend e do tamanho de bloco.
+    pub fn upload_parallel(&self) -> usize {
+        self.pipeline.limit
     }
 
     /// Associa um conteúdo enviado a um caminho (substituindo o anterior).
