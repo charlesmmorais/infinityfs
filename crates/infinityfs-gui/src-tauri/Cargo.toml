@@ -23,7 +23,7 @@ macfuse = ["mount", "infinityfs-app/macfuse"]
 [dependencies]
 dirs = "6"
 hex = "0.4"
-ring = "0.17"
+fips204 = { version = "=0.4.6", default-features = false, features = ["ml-dsa-65"] }
 semver = "1"
 sha2 = "0.10"
 tempfile = "3"

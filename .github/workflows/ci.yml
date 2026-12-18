@@ -17,6 +17,10 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Conferir resolução do Cargo.lock
+        run: |
+          cargo tree -p fips204 --depth 0
+          git diff --exit-code -- Cargo.lock
       - name: Instalar FUSE
         run: |
           sudo apt-get update
