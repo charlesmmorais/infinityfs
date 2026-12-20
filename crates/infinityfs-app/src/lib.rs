@@ -18,6 +18,14 @@ pub mod migrate;
 pub mod mount;
 pub mod sync;
 
+/// ID público do registro InfinityFS no Microsoft Entra. Nunca inclua segredos.
+pub const ONEDRIVE_CLIENT_ID: &str = "fffe2bb0-d55e-40e4-8379-9c84606ef222";
+
+/// Usado apenas na criação ou restauração. Reabrir preserva o registro salvo no índice.
+pub fn onedrive_client_id(value: Option<&str>) -> String {
+    value.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(ONEDRIVE_CLIENT_ID).to_owned()
+}
+
 pub const DB_FILE: &str = "index.db";
 pub const SESSION_FILE: &str = "telegram.session";
 /// Pasta do cache de blocos em disco, dentro do repositório.
@@ -39,6 +47,9 @@ pub const MACHINE_KEYS: &[&str] = &[
     "s3.path_style",
     "secret.s3.access_key",
     "secret.s3.secret_key",
+    "onedrive.client",
+    "onedrive.folder",
+    "onedrive.id",
     "webdav.url",
     "secret.webdav.username",
     "secret.webdav.password",
@@ -71,6 +82,7 @@ pub enum BackendConfig {
     Local { path: PathBuf },
     Telegram { api_id: i32, target: String },
     S3(S3Settings),
+    OneDrive { client: String, folder: String, id: String },
     WebDav(WebDavSettings),
 }
 
@@ -139,6 +151,7 @@ impl BackendConfig {
                 None => target.clone(),
             },
             BackendConfig::S3(s) => s.location(),
+            BackendConfig::OneDrive { folder, .. } => format!("OneDrive / {folder}"),
             BackendConfig::WebDav(w) => w.url.clone(),
         }
     }
@@ -149,6 +162,7 @@ impl BackendConfig {
             BackendConfig::Local { .. } => "local",
             BackendConfig::Telegram { .. } => "telegram",
             BackendConfig::S3(_) => "s3",
+            BackendConfig::OneDrive { .. } => "onedrive",
             BackendConfig::WebDav(_) => "webdav",
         }
     }
@@ -243,6 +257,12 @@ pub fn write_backend_config(meta: &MetadataStore, cfg: &BackendConfig) -> Result
             meta.set_meta("secret.s3.access_key", &c.access_key)?;
             meta.set_meta("secret.s3.secret_key", &c.secret_key)?;
         }
+        BackendConfig::OneDrive { client, folder, id } => {
+            meta.set_meta("backend", "onedrive")?;
+            meta.set_meta("onedrive.client", client)?;
+            meta.set_meta("onedrive.folder", folder)?;
+            meta.set_meta("onedrive.id", id)?;
+        }
         BackendConfig::WebDav(c) => {
             meta.set_meta("backend", "webdav")?;
             meta.set_meta("webdav.url", c.url.trim())?;
@@ -275,6 +295,11 @@ pub fn read_backend_config(meta: &MetadataStore) -> Result<BackendConfig> {
                 secret_key: get("secret.s3.secret_key")?,
             })
         }
+        Some("onedrive") => BackendConfig::OneDrive {
+            client: meta.get_meta_str("onedrive.client")?.ok_or_else(|| anyhow!("onedrive.client ausente"))?,
+            folder: meta.get_meta_str("onedrive.folder")?.ok_or_else(|| anyhow!("onedrive.folder ausente"))?,
+            id: meta.get_meta_str("onedrive.id")?.ok_or_else(|| anyhow!("onedrive.id ausente"))?,
+        },
         Some("webdav") => BackendConfig::WebDav(WebDavSettings {
             url: meta.get_meta_str("webdav.url")?.ok_or_else(|| anyhow!("webdav.url ausente"))?,
             username: meta.get_meta_str("secret.webdav.username")?.unwrap_or_default(),
@@ -333,6 +358,10 @@ pub async fn build_backend(repo: &Path, cfg: &BackendConfig, connect: bool) -> R
             username: c.username.clone(),
             password: c.password.clone(),
         })?),
+        #[cfg(feature = "http")]
+        BackendConfig::OneDrive { client, folder, id } => Box::new(infinityfs_backends::onedrive::OneDriveBackend::new(client, folder, id)?),
+        #[cfg(not(feature = "http"))]
+        BackendConfig::OneDrive { .. } => bail!("esta compilação não inclui OneDrive"),
         #[cfg(not(feature = "http"))]
         BackendConfig::S3(_) | BackendConfig::WebDav(_) => bail!("esta compilação não inclui os backends S3 e WebDAV"),
     })
@@ -342,7 +371,7 @@ pub async fn build_backend(repo: &Path, cfg: &BackendConfig, connect: bool) -> R
 /// bucket/pasta existentes), com um objeto de teste. Só para S3 e WebDAV: no
 /// Telegram isso deixaria mensagens no histórico.
 pub async fn probe_backend(cfg: &BackendConfig, backend: &dyn StorageBackend) -> Result<()> {
-    if !matches!(cfg, BackendConfig::S3(_) | BackendConfig::WebDav(_)) {
+    if !matches!(cfg, BackendConfig::OneDrive { .. } | BackendConfig::S3(_) | BackendConfig::WebDav(_)) {
         return Ok(());
     }
     let r = backend.put("ifsprobe", b"InfinityFS".to_vec()).await?;
@@ -609,6 +638,18 @@ mod tests {
         let repo = PathBuf::from("x");
         send(open_engine(&repo, || Ok(String::new())));
         send(create_repo(&repo, &BackendConfig::Local { path: "y".into() }, None, EngineOptions::default()));
+    }
+
+    #[test]
+    fn onedrive_default_and_override() {
+        assert_eq!(onedrive_client_id(None), ONEDRIVE_CLIENT_ID);
+        assert_eq!(onedrive_client_id(Some("   ")), ONEDRIVE_CLIENT_ID);
+        assert_eq!(onedrive_client_id(Some("  custom  ")), "custom");
+        let dir = tempfile::tempdir().unwrap();
+        let meta = MetadataStore::open(&dir.path().join("i.db")).unwrap();
+        let cfg = BackendConfig::OneDrive { client: "custom".into(), folder: "lab".into(), id: "abc".into() };
+        write_backend_config(&meta, &cfg).unwrap();
+        assert_eq!(read_backend_config(&meta).unwrap(), cfg);
     }
 
     #[test]

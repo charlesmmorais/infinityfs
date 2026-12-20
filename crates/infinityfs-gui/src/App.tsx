@@ -1,7 +1,7 @@
 import { useUpdates } from "./Updates";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, errorMessage, LogEntry, Status } from "./api";
+import { api, errorMessage, LogEntry, Status, SessionContext, SessionInfo, useRepoApi, backendLabel } from "./api";
 import RepoPicker from "./RepoPicker";
 import Workspace from "./Workspace";
 import { Modal, Progress, Spinner, useToast } from "./ui";
@@ -18,6 +18,7 @@ const LOG_KEEP = 300;
 
 /** Consulta o estado do backend a cada segundo e acumula registro e velocidades. */
 function useMonitor() {
+  const api = useRepoApi();
   const [status, setStatus] = useState<Status | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [history, setHistory] = useState<RatePoint[]>([]);
@@ -58,7 +59,7 @@ function useMonitor() {
     } catch {
       // backend ocupado; tenta de novo no próximo ciclo
     }
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     poll();
@@ -69,11 +70,37 @@ function useMonitor() {
   return { status, log, history, refresh: poll };
 }
 
-export default function App() {
+function SessionView({ reload }: { reload: () => void }) {
   const { status, log, history, refresh } = useMonitor();
+  if (!status?.repo) return <div className="center-screen"><Spinner /></div>;
+  return <Workspace status={status} log={log} history={history} refresh={() => { refresh(); reload(); }} />;
+}
+
+export default function App() {
+  const [sessions, setSessions] = useState<SessionInfo[] | null>(null);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [picking, setPicking] = useState(false);
+  const sequence = useRef(0);
+  const reload = useCallback(async () => {
+    const seq = ++sequence.current;
+    try {
+      const next = await api.sessions();
+      if (seq !== sequence.current) return;
+      setSessions(next);
+      if (!next.length) setPicking(false);
+    } catch { /* preserva a interface até o próximo ciclo */ }
+  }, []);
+  useEffect(() => {
+    reload();
+    const timer = setInterval(reload, 1000);
+    return () => clearInterval(timer);
+  }, [reload]);
+  const select = (id: number) => { setSelected(id); setPicking(false); reload(); };
+  const current = sessions?.find(s => s.id === selected) ?? sessions?.[0];
+  const pending = sessions?.reduce((sum, s) => sum + s.pending, 0) ?? 0;
   const [exiting, setExiting] = useState(false);
   const toast = useToast();
-  const updates = useUpdates(status !== null);
+  const updates = useUpdates(sessions !== null);
 
   // Menu da bandeja no idioma da interface.
   useEffect(() => {
@@ -85,11 +112,11 @@ export default function App() {
     const un = listen("close-requested", async () => {
       setExiting(true);
       try {
-        await api.closeRepo(false);
+        await api.closeAll(false);
       } catch (e) {
         toast("error", errorMessage(e));
       }
-      await api.exitApp();
+      setExiting(false);
     });
     return () => {
       un.then((f) => f());
@@ -105,7 +132,7 @@ export default function App() {
     return () => clearInterval(id);
   }, [toast]);
 
-  if (!status) {
+  if (!sessions) {
     return (
       <div className="center-screen">
         <Spinner />
@@ -115,24 +142,46 @@ export default function App() {
 
   return (
     <>
-      {status.repo ? (
-        <Workspace status={status} log={log} history={history} refresh={refresh} />
-      ) : (
-        <RepoPicker updates={updates} onOpened={refresh} />
-      )}
+      <div className="session-shell">
+        {sessions.length > 0 && (
+          <nav className="session-bar" aria-label={t("Repositórios abertos")}>
+            <div className="session-list">
+              {sessions.map(s => (
+                <button key={s.id} title={s.path} aria-pressed={!picking && s.id === current?.id}
+                  onClick={() => select(s.id)}>
+                  <b className={s.mountPoint ? "drive-live" : ""}>{s.mountPoint || "—"}</b>
+                  <span>{s.name}<small>{backendLabel(s.backend)}{s.closing ? " · " + t("Fechando") : ""}</small></span>
+                  {!!s.pending && <span className="count">{s.pending}</span>}
+                </button>
+              ))}
+            </div>
+            <button className="session-add" aria-pressed={picking} onClick={() => setPicking(true)}>
+              + {t("Abrir outro")}
+            </button>
+          </nav>
+        )}
+        <div className="session-body">
+          {current && !picking ? (
+            <SessionContext.Provider key={current.id} value={current}>
+              <SessionView reload={reload} />
+            </SessionContext.Provider>
+          ) : (
+            <RepoPicker opened={sessions.map(s => s.path)} updates={updates} onOpened={select} />
+          )}
+        </div>
+      </div>
       {exiting && (
         <Modal title={t("Saindo do InfinityFS")}>
-          <p>{t("Desmontando a unidade, terminando os envios e salvando o backup do índice…")}</p>
-          {status.queue.length > 0 && (
-            <p>{tx("{n} arquivo(s) ainda sendo enviado(s).", { n: <strong>{status.queue.length}</strong> })}</p>
+          <p>{t("Desmontando as unidades, concluindo os envios e salvando os índices…")}</p>
+          {pending > 0 && (
+            <p>{tx("{n} arquivo(s) ainda sendo enviado(s).", { n: <strong>{pending}</strong> })}</p>
           )}
           <Progress value={0} total={0} indeterminate />
           <div className="row end">
             <button
               className="danger"
               onClick={async () => {
-                await api.closeRepo(true).catch(() => {});
-                await api.exitApp();
+                await api.closeAll(true).catch(e => toast("error", errorMessage(e)));
               }}
             >
               {t("Sair sem esperar")}

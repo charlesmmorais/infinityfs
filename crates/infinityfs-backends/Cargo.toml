@@ -11,9 +11,11 @@ rust-version.workspace = true
 default = ["telegram", "http"]
 telegram = ["dep:grammers-client", "dep:grammers-session", "dep:serde", "dep:serde_json"]
 # S3 (AWS, Backblaze B2, Cloudflare R2, MinIO, Wasabi…) e WebDAV (Nextcloud, ownCloud, NAS…).
-http = ["dep:reqwest", "dep:rustls", "dep:bytes", "dep:sha2", "dep:hmac", "dep:hex"]
+http = ["dep:serde_json", "dep:form_urlencoded", "dep:keyring", "dep:reqwest", "dep:rustls", "dep:bytes", "dep:sha2", "dep:hmac", "dep:hex"]
 
 [dependencies]
+form_urlencoded = { version = "1", optional = true }
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"], optional = true }
 infinityfs-core.workspace = true
 async-trait.workspace = true
 tokio.workspace = true

@@ -26,11 +26,38 @@ pub struct Settings {
     pub tray_on_close: bool,
     /// Repositório a abrir (e montar) ao iniciar.
     pub auto_open: Option<AutoOpen>,
+    pub additional: Vec<AutoOpen>,
+}
+
+impl Settings {
+    // Conserva autoOpen da versão anterior como primeira entrada.
+    fn entries(&self) -> impl Iterator<Item = &AutoOpen> {
+        self.auto_open.iter().chain(&self.additional)
+    }
+
+    fn update(&mut self, path: &str, next: Option<AutoOpen>) -> CmdResult<()> {
+        let mut entries: Vec<_> = self.entries().filter(|a| a.repo != path).cloned().collect();
+        if let Some(a) = next {
+            if a.repo != path {
+                return Err(CmdError::new("error", "repositório de início incorreto"));
+            }
+            if let Some(point) = &a.mount_point {
+                if entries.iter().any(|other| other.mount_point.as_ref().is_some_and(|p| p.eq_ignore_ascii_case(point))) {
+                    return Err(CmdError::new("busy", "ponto já reservado para outro repositório na inicialização"));
+                }
+            }
+            entries.push(a);
+        }
+        let mut entries = entries.into_iter();
+        self.auto_open = entries.next();
+        self.additional = entries.collect();
+        Ok(())
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { tray_on_close: true, auto_open: None }
+        Self { tray_on_close: true, auto_open: None, additional: Vec::new() }
     }
 }
 
@@ -104,10 +131,10 @@ pub struct AutoOpenDto {
 }
 
 #[tauri::command]
-pub fn startup_settings(app: AppHandle) -> CmdResult<StartupDto> {
+pub fn startup_settings(app: AppHandle, path: String) -> CmdResult<StartupDto> {
     let s = load(&app);
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
-    let auto_open = s.auto_open.map(|a| {
+    let auto_open = s.entries().find(|a| a.repo == path).cloned().map(|a| {
         let encrypted = infinityfs_app::is_encrypted(Path::new(&a.repo)).unwrap_or(true);
         AutoOpenDto { ready: !encrypted || stored_password(&a.repo).is_some(), repo: a.repo, mount_point: a.mount_point }
     });
@@ -117,6 +144,7 @@ pub fn startup_settings(app: AppHandle) -> CmdResult<StartupDto> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartupReq {
+    path: String,
     tray_on_close: bool,
     autostart: bool,
     auto_open: Option<AutoOpenReq>,
@@ -134,7 +162,11 @@ pub struct AutoOpenReq {
 #[tauri::command]
 pub fn set_startup(app: AppHandle, req: StartupReq) -> CmdResult<()> {
     let mut s = load(&app);
-    let previous = s.auto_open.as_ref().map(|a| a.repo.clone());
+    let remove = req.auto_open.is_none() && s.entries().any(|a| a.repo == req.path);
+    s.update(&req.path, req.auto_open.as_ref().map(|a| AutoOpen {
+        repo: a.repo.clone(),
+        mount_point: a.mount_point.clone().filter(|m| !m.is_empty()),
+    }))?;
 
     if let Some(a) = &req.auto_open {
         let repo = Path::new(&a.repo);
@@ -149,11 +181,6 @@ pub fn set_startup(app: AppHandle, req: StartupReq) -> CmdResult<()> {
             }
         }
     }
-    // Outro repositório (ou nenhum): a senha antiga não é mais necessária.
-    if let Some(prev) = previous.filter(|p| req.auto_open.as_ref().is_none_or(|a| &a.repo != p)) {
-        forget_password(&prev);
-    }
-
     let autolaunch = app.autolaunch();
     if req.autostart != autolaunch.is_enabled().unwrap_or(false) {
         let r = if req.autostart { autolaunch.enable() } else { autolaunch.disable() };
@@ -161,8 +188,9 @@ pub fn set_startup(app: AppHandle, req: StartupReq) -> CmdResult<()> {
     }
 
     s.tray_on_close = req.tray_on_close;
-    s.auto_open = req.auto_open.map(|a| AutoOpen { repo: a.repo, mount_point: a.mount_point.filter(|m| !m.is_empty()) });
-    save(&app, &s)
+    save(&app, &s)?;
+    if remove { forget_password(&req.path); }
+    Ok(())
 }
 
 /// Aviso do início automático (ex.: falha ao montar), mostrado uma vez.
@@ -176,20 +204,24 @@ pub fn take_notice(state: State<'_, AppState>) -> Option<String> {
 /// Abre (e monta) o repositório configurado. Em caso de erro, mostra a janela
 /// com o aviso.
 pub async fn auto_open(app: AppHandle) {
-    let Some(a) = load(&app).auto_open else { return };
+    let prefs = load(&app);
     let state = app.state::<AppState>();
-    let r: CmdResult<()> = async {
-        let pass = stored_password(&a.repo);
-        commands::open_inner(&state, a.repo.clone(), pass, None).await?;
-        if let Some(mp) = a.mount_point.clone() {
-            commands::mount_inner(&state, mp)?;
+    let mut errors = Vec::new();
+    for a in prefs.entries() {
+        let r: CmdResult<()> = async {
+            let pass = stored_password(&a.repo);
+            let id = commands::open_inner(&state, a.repo.clone(), pass, None).await?;
+            if let Some(mp) = a.mount_point.clone() {
+                commands::mount_inner(&state, id, mp)?;
+            }
+            Ok(())
+        }.await;
+        if let Err(e) = r {
+            errors.push(format!("{}: {}", a.repo, e.message));
         }
-        Ok(())
     }
-    .await;
-    if let Err(e) = r {
-        let what = if state.has_session() { "montar" } else { "abrir" };
-        *state.notice.lock().unwrap() = Some(format!("Não foi possível {what} {} ao iniciar: {}", a.repo, e.message));
+    if !errors.is_empty() {
+        *state.notice.lock().unwrap() = Some(errors.join("\n"));
         show_main(&app);
     }
 }
@@ -199,5 +231,22 @@ pub fn show_main(app: &AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_preserves_legacy_and_rejects_conflicting_drives() {
+        let mut prefs: Settings = serde_json::from_str(r#"{"autoOpen":{"repo":"telegram","mountPoint":"T:"}}"#).unwrap();
+        let other = |point: &str| Some(AutoOpen {repo:"cloud".into(),mount_point:Some(point.into())});
+        assert!(prefs.update("cloud",other("t:")).is_err());
+        prefs.update("cloud",other("O:")).unwrap();
+        let mut prefs: Settings = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(prefs.entries().count(),2);
+        prefs.update("telegram",None).unwrap();
+        assert_eq!(prefs.entries().next().unwrap().mount_point.as_deref(),Some("O:"));
     }
 }

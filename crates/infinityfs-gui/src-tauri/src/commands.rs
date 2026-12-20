@@ -114,6 +114,8 @@ pub struct NewRepo {
     name: String,
     /// `local`, `telegram`, `s3` ou `webdav`.
     backend: String,
+    client_id: Option<String>,
+    folder: Option<String>,
     blocks_path: Option<String>,
     api_id: Option<i32>,
     target: Option<String>,
@@ -177,8 +179,34 @@ fn remote_config(backend: &str, s3: Option<S3Spec>, webdav: Option<WebDavSpec>) 
     })
 }
 
+async fn microsoft(client: &str, folder: &str, expected: Option<&str>, channel: tauri::ipc::Channel<String>) -> CmdResult<String> {
+    #[cfg(feature = "http")]
+    {
+        Ok(infinityfs_backends::onedrive::authorize(client, folder, expected, |code| {
+            channel.send(code.to_owned()).map_err(|_| infinityfs_core::Error::Backend("janela de login fechada".into()))
+        }).await?)
+    }
+    #[cfg(not(feature = "http"))]
+    {
+        let _ = (client, folder, expected, channel);
+        Err(CmdError::new("error", "esta compilação não inclui OneDrive"))
+    }
+}
+
 #[tauri::command]
-pub async fn create_repo(req: NewRepo) -> CmdResult<RepoInfo> {
+pub async fn onedrive_login(path: String, channel: tauri::ipc::Channel<String>) -> CmdResult<()> {
+    let repo = PathBuf::from(path);
+    let _lock = RepoLock::acquire(&repo)?;
+    let cfg = infinityfs_app::read_backend_config(&infinityfs_app::open_meta(&repo)?)?;
+    let BackendConfig::OneDrive { client, folder, id } = cfg else {
+        return Err(CmdError::new("error", "o repositório não usa OneDrive"));
+    };
+    microsoft(&client, &folder, Some(&id), channel).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn create_repo(req: NewRepo, channel: tauri::ipc::Channel<String>) -> CmdResult<RepoInfo> {
     let name = req.name.trim();
     if name.is_empty() {
         return Err(CmdError::new("error", "informe o nome do repositório"));
@@ -192,6 +220,18 @@ pub async fn create_repo(req: NewRepo) -> CmdResult<RepoInfo> {
         infinityfs_app::repos_root().join(name)
     };
     let cfg = match req.backend.as_str() {
+        "onedrive" => {
+            if path.join(infinityfs_app::DB_FILE).exists() {
+                return Err(CmdError::new("error", "já existe um índice local com esse nome"));
+            }
+            if req.passphrase.as_ref().is_some_and(|s| s.chars().count() < 12) {
+                return Err(CmdError::new("error", "use uma senha com pelo menos 12 caracteres"));
+            }
+            let client = infinityfs_app::onedrive_client_id(req.client_id.as_deref());
+            let folder = req.folder.unwrap_or_default();
+            let id = microsoft(&client, &folder, None, channel).await?;
+            BackendConfig::OneDrive { client, folder, id }
+        }
         "local" => {
             let blocks = req.blocks_path.filter(|p| !p.trim().is_empty());
             BackendConfig::Local { path: blocks.ok_or_else(|| CmdError::new("error", "escolha a pasta dos blocos"))?.into() }
@@ -224,14 +264,15 @@ pub struct CacheArgs {
 }
 
 #[tauri::command]
-pub async fn open_repo(state: State<'_, AppState>, path: String, passphrase: Option<String>, cache: Option<CacheArgs>) -> CmdResult<()> {
+pub async fn open_repo(state: State<'_, AppState>, path: String, passphrase: Option<String>, cache: Option<CacheArgs>) -> CmdResult<usize> {
     open_inner(&state, path, passphrase, cache).await
 }
 
 /// Abre o repositório (comando da interface e início automático).
-pub async fn open_inner(state: &AppState, path: String, passphrase: Option<String>, cache: Option<CacheArgs>) -> CmdResult<()> {
-    if state.has_session() {
-        return Err(CmdError::new("error", "feche o repositório atual antes de abrir outro"));
+pub async fn open_inner(state: &AppState, path: String, passphrase: Option<String>, cache: Option<CacheArgs>) -> CmdResult<usize> {
+    let _opening = state.opening.lock().await;
+    if state.exiting.load(Ordering::Acquire) {
+        return Err(CmdError::new("busy", "aplicativo em encerramento"));
     }
     let repo = PathBuf::from(&path);
     let lock = RepoLock::acquire(&repo)?;
@@ -257,12 +298,12 @@ pub async fn open_inner(state: &AppState, path: String, passphrase: Option<Strin
     let vfs = infinityfs_app::start_vfs(engine, &repo, &cache, tokio::runtime::Handle::current())?;
     let resumed = vfs.pending_uploads();
     let activity = Arc::clone(vfs.engine().activity());
-    state.install(Session::new(repo.clone(), vfs, cache, lock))?;
+    let id = state.install(Session::new(repo.clone(), vfs, cache, lock))?;
     activity.info(format!("Repositório {} aberto.", repo_name(&repo)));
     if resumed > 0 {
         activity.info(format!("Retomando {resumed} envio(s) pendente(s) da última sessão."));
     }
-    Ok(())
+    Ok(id)
 }
 
 #[derive(Debug)]
@@ -278,37 +319,76 @@ impl std::fmt::Display for CmdErrorMarker {
 
 impl std::error::Error for CmdErrorMarker {}
 
-/// Fecha o repositório: desmonta, espera os envios (a menos que `force`; eles
-/// seriam retomados na próxima abertura) e faz o backup do índice.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    id: usize,
+    path: String,
+    name: String,
+    backend: String,
+    mount_point: Option<String>,
+    pending: usize,
+    closing: bool,
+}
+
 #[tauri::command]
-pub async fn close_repo(state: State<'_, AppState>, force: bool) -> CmdResult<()> {
-    let Some(s) = state.peek() else { return Ok(()) };
-    s.closing.store(true, Ordering::Release);
-    let activity = Arc::clone(s.vfs.engine().activity());
-    unmount_session(&s)?;
-    if !force {
-        while s.vfs.pending_uploads() > 0 {
-            // Outro pedido (fechar sem esperar) já fechou a sessão.
-            if state.peek().is_none_or(|cur| !Arc::ptr_eq(&cur, &s)) {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+pub fn sessions(state: State<'_, AppState>) -> Vec<SessionInfo> {
+    state.all().into_iter().map(|(id,s)| SessionInfo {
+        id, path: s.repo.display().to_string(), name: repo_name(&s.repo),
+        backend: s.vfs.engine().backend_name().to_owned(), mount_point: s.mount_point(),
+        pending: s.vfs.pending_uploads(), closing: s.closing.load(Ordering::Acquire),
+    }).collect()
+}
+
+#[tauri::command]
+pub async fn close_repo(state: State<'_, AppState>, session_id: usize, force: bool) -> CmdResult<()> {
+    close_inner(&state, session_id, force).await
+}
+
+async fn close_inner(state: &AppState, id: usize, force: bool) -> CmdResult<()> {
+    let Some(s) = state.begin_close(id, force) else { return Ok(()) };
+    let _closing = s.close_lock.lock().await;
+    if state.peek(id).is_none() { return Ok(()) }
+    // Não abandone cópias locais que ainda não entraram na fila persistente.
+    while s.operations.load(Ordering::Acquire) != 0 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    {
+        let _gate = state.mounting.lock().unwrap();
+        unmount_session(&s)?;
+    }
+    while s.vfs.pending_uploads() > 0 && !s.skip_queue.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
     if s.vfs.pending_uploads() == 0 {
         let _ = infinityfs_app::backup(s.vfs.engine(), false).await;
     } else {
-        activity.warn(format!("{} envio(s) serão retomados na próxima abertura.", s.vfs.pending_uploads()));
+        s.vfs.engine().activity().warn(format!("{} envio(s) serão retomados na próxima abertura.", s.vfs.pending_uploads()));
     }
-    drop(s);
-    // Solta o motor, a camada virtual e a trava do repositório.
-    state.take();
+    state.remove(id);
     Ok(())
 }
 
 #[tauri::command]
-pub fn exit_app(app: AppHandle) {
+pub async fn close_all(app: AppHandle, state: State<'_, AppState>, force: bool) -> CmdResult<()> {
+    let ids = {
+        let _opening = state.opening.lock().await;
+        state.exiting.store(true, Ordering::Release);
+        state.all().into_iter().map(|(id,_)| id).collect::<Vec<_>>()
+    };
+    let mut jobs = tokio::task::JoinSet::new();
+    for id in ids {
+        let handle = app.clone();
+        jobs.spawn(async move {
+            use tauri::Manager;
+            close_inner(&handle.state::<AppState>(), id, force).await
+        });
+    }
+    while let Some(result) = jobs.join_next().await {
+        result.map_err(|e| CmdError::new("error", e.to_string()))??;
+    }
     app.exit(0);
+    Ok(())
 }
 
 // ---- login do Telegram -------------------------------------------------------------
@@ -474,7 +554,7 @@ pub async fn migrate_repo(
     delete_old: bool,
 ) -> CmdResult<MigrateResult> {
     let repo = PathBuf::from(&path);
-    if state.peek().is_some_and(|s| s.repo == repo) {
+    if state.all().iter().any(|(_, s)| s.repo == repo) {
         return Err(CmdError::new("error", "feche o repositório antes de mudar o destino"));
     }
     let current = infinityfs_app::read_backend_config(&infinityfs_app::open_meta(&repo)?)?;
@@ -602,8 +682,8 @@ pub struct Status {
 
 /// Estado atual para o monitor. `log_after`: último `seq` já exibido.
 #[tauri::command]
-pub async fn status(state: State<'_, AppState>, log_after: u64) -> CmdResult<Status> {
-    let Some(s) = state.peek() else { return Ok(Status::default()) };
+pub async fn status(state: State<'_, AppState>, session_id: usize, log_after: u64) -> CmdResult<Status> {
+    let Some(s) = state.peek(session_id) else { return Ok(Status::default()) };
     let engine = s.vfs.engine();
     let snap = engine.activity().snapshot(log_after);
     let (st, last_backup, location) = {
@@ -693,8 +773,8 @@ pub struct Entry {
 }
 
 #[tauri::command]
-pub async fn list_dir(state: State<'_, AppState>, path: String) -> CmdResult<Vec<Entry>> {
-    let s = state.current()?;
+pub async fn list_dir(state: State<'_, AppState>, session_id: usize, path: String) -> CmdResult<Vec<Entry>> {
+    let s = state.current(session_id)?;
     tokio::task::spawn_blocking(move || {
         let queue: std::collections::HashSet<String> =
             s.vfs.upload_queue().into_iter().map(|(p, _)| p.to_ascii_lowercase()).collect();
@@ -723,10 +803,10 @@ pub async fn list_dir(state: State<'_, AppState>, path: String) -> CmdResult<Vec
 
 /// Roda `f` numa thread de bloqueio com a sessão atual.
 async fn blocking<T: Send + 'static>(
-    state: &State<'_, AppState>,
+    state: &State<'_, AppState>, session_id: usize,
     f: impl FnOnce(&Session) -> anyhow::Result<T> + Send + 'static,
 ) -> CmdResult<T> {
-    let s = state.current()?;
+    let s = state.current(session_id)?;
     tokio::task::spawn_blocking(move || f(&s))
         .await
         .map_err(|e| CmdError::new("error", e.to_string()))?
@@ -734,18 +814,18 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn mkdir(state: State<'_, AppState>, path: String) -> CmdResult<()> {
-    blocking(&state, move |s| files::ensure_dir(&s.vfs, &path)).await
+pub async fn mkdir(state: State<'_, AppState>, session_id: usize, path: String) -> CmdResult<()> {
+    blocking(&state, session_id, move |s| files::ensure_dir(&s.vfs, &path)).await
 }
 
 #[tauri::command]
-pub async fn rename(state: State<'_, AppState>, src: String, dst: String) -> CmdResult<()> {
-    blocking(&state, move |s| files::rename(&s.vfs, &src, &dst)).await
+pub async fn rename(state: State<'_, AppState>, session_id: usize, src: String, dst: String) -> CmdResult<()> {
+    blocking(&state, session_id, move |s| files::rename(&s.vfs, &src, &dst)).await
 }
 
 #[tauri::command]
-pub async fn delete(state: State<'_, AppState>, paths: Vec<String>) -> CmdResult<()> {
-    blocking(&state, move |s| {
+pub async fn delete(state: State<'_, AppState>, session_id: usize, paths: Vec<String>) -> CmdResult<()> {
+    blocking(&state, session_id, move |s| {
         for p in &paths {
             files::delete(&s.vfs, p)?;
         }
@@ -761,8 +841,8 @@ pub async fn delete(state: State<'_, AppState>, paths: Vec<String>) -> CmdResult
 /// Envia arquivos/pastas locais para `dest` em segundo plano; o progresso
 /// aparece no monitor.
 #[tauri::command]
-pub async fn upload(state: State<'_, AppState>, sources: Vec<String>, dest: String) -> CmdResult<()> {
-    let s = state.current()?;
+pub async fn upload(state: State<'_, AppState>, session_id: usize, sources: Vec<String>, dest: String) -> CmdResult<()> {
+    let s = state.current(session_id)?;
     tokio::task::spawn_blocking(move || {
         for src in sources {
             if let Err(e) = files::upload(&s.vfs, Path::new(&src), &dest) {
@@ -775,8 +855,8 @@ pub async fn upload(state: State<'_, AppState>, sources: Vec<String>, dest: Stri
 
 /// Baixa arquivos/pastas para a pasta local `dest` em segundo plano.
 #[tauri::command]
-pub async fn download(state: State<'_, AppState>, paths: Vec<String>, dest: String) -> CmdResult<()> {
-    let s = state.current()?;
+pub async fn download(state: State<'_, AppState>, session_id: usize, paths: Vec<String>, dest: String) -> CmdResult<()> {
+    let s = state.current(session_id)?;
     tokio::task::spawn_blocking(move || {
         let activity = Arc::clone(s.vfs.engine().activity());
         for p in paths {
@@ -816,19 +896,28 @@ pub fn mount_points() -> MountPoints {
 }
 
 #[tauri::command]
-pub async fn mount(state: State<'_, AppState>, mount_point: String) -> CmdResult<String> {
-    mount_inner(&state, mount_point)
+pub async fn mount(state: State<'_, AppState>, session_id: usize, mount_point: String) -> CmdResult<String> {
+    mount_inner(&state, session_id, mount_point)
 }
 
 /// Monta o repositório aberto (comando da interface e início automático).
-pub fn mount_inner(state: &AppState, mount_point: String) -> CmdResult<String> {
+pub fn mount_inner(state: &AppState, session_id: usize, mount_point: String) -> CmdResult<String> {
     #[cfg(feature = "mount")]
     {
-        let s = state.current()?;
+        let s = state.current(session_id)?;
+        let _gate = state.mounting.lock().unwrap();
         if s.is_mounted() {
             return Err(CmdError::new("error", "o repositório já está montado"));
         }
-        let target = infinityfs_app::mount::MountTarget::new(mount_point);
+        if state.all().iter().any(|(_,other)| other.mount_point().is_some_and(|p| p.eq_ignore_ascii_case(&mount_point))) {
+            return Err(CmdError::new("busy", "ponto de montagem em uso"));
+        }
+        let mut target = infinityfs_app::mount::MountTarget::new(mount_point);
+        target.label = match s.vfs.engine().backend_name() {
+            "telegram" => "InfinityFS Telegram".into(),
+            "onedrive" => "InfinityFS OneDrive".into(),
+            _ => "InfinityFS".into(),
+        };
         let vfs = Arc::clone(&s.vfs);
         let mounted = tokio::task::block_in_place(|| infinityfs_app::mount::mount(vfs, &target))?;
         let point = mounted.mount_point().to_owned();
@@ -838,7 +927,7 @@ pub fn mount_inner(state: &AppState, mount_point: String) -> CmdResult<String> {
     }
     #[cfg(not(feature = "mount"))]
     {
-        let _ = (state, mount_point);
+        let _ = (state, session_id, mount_point);
         Err(CmdError::new("error", "esta compilação não inclui montagem"))
     }
 }
@@ -857,16 +946,17 @@ fn unmount_session(s: &Session) -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub async fn unmount(state: State<'_, AppState>) -> CmdResult<()> {
-    let s = state.current()?;
+pub async fn unmount(state: State<'_, AppState>, session_id: usize) -> CmdResult<()> {
+    let s = state.current(session_id)?;
+    let _gate = state.mounting.lock().unwrap();
     unmount_session(&s)
 }
 
 // ---- manutenção ----------------------------------------------------------------
 
 #[tauri::command]
-pub async fn backup_now(state: State<'_, AppState>) -> CmdResult<()> {
-    let s = state.current()?;
+pub async fn backup_now(state: State<'_, AppState>, session_id: usize) -> CmdResult<()> {
+    let s = state.current(session_id)?;
     infinityfs_app::backup(s.vfs.engine(), true).await?;
     Ok(())
 }
@@ -881,8 +971,8 @@ pub struct VerifyResult {
 }
 
 #[tauri::command]
-pub async fn verify(state: State<'_, AppState>) -> CmdResult<VerifyResult> {
-    let s = state.current()?;
+pub async fn verify(state: State<'_, AppState>, session_id: usize) -> CmdResult<VerifyResult> {
+    let s = state.current(session_id)?;
     let _busy = s.exclusive()?;
     let activity = Arc::clone(s.vfs.engine().activity());
     activity.info("Verificação de integridade iniciada.");
@@ -903,8 +993,8 @@ pub async fn verify(state: State<'_, AppState>) -> CmdResult<VerifyResult> {
 /// Apaga do backend os blocos sem uso. Só sem envios pendentes e desmontado,
 /// para não apagar blocos de um arquivo que ainda está sendo registrado.
 #[tauri::command]
-pub async fn gc(state: State<'_, AppState>) -> CmdResult<(u64, u64)> {
-    let s = state.current()?;
+pub async fn gc(state: State<'_, AppState>, session_id: usize) -> CmdResult<(u64, u64)> {
+    let s = state.current(session_id)?;
     if s.is_mounted() {
         return Err(CmdError::new("error", "desmonte a unidade antes de liberar espaço"));
     }
@@ -919,8 +1009,8 @@ pub async fn gc(state: State<'_, AppState>) -> CmdResult<(u64, u64)> {
 }
 
 #[tauri::command]
-pub async fn clear_cache(state: State<'_, AppState>) -> CmdResult<()> {
-    let s = state.current()?;
+pub async fn clear_cache(state: State<'_, AppState>, session_id: usize) -> CmdResult<()> {
+    let s = state.current(session_id)?;
     if let Some(c) = s.vfs.engine().disk_cache() {
         c.clear()?;
         s.vfs.engine().activity().info("Cache em disco esvaziado.");
@@ -948,19 +1038,19 @@ impl From<VersionEntry> for VersionDto {
 }
 
 #[tauri::command]
-pub async fn file_versions(state: State<'_, AppState>, path: String) -> CmdResult<Vec<VersionDto>> {
-    blocking(&state, move |s| Ok(s.vfs.engine().versions(&path)?.into_iter().map(Into::into).collect())).await
+pub async fn file_versions(state: State<'_, AppState>, session_id: usize, path: String) -> CmdResult<Vec<VersionDto>> {
+    blocking(&state, session_id, move |s| Ok(s.vfs.engine().versions(&path)?.into_iter().map(Into::into).collect())).await
 }
 
 #[tauri::command]
-pub async fn deleted_files(state: State<'_, AppState>, prefix: String) -> CmdResult<Vec<VersionDto>> {
-    blocking(&state, move |s| Ok(s.vfs.engine().deleted_files(&prefix)?.into_iter().map(Into::into).collect())).await
+pub async fn deleted_files(state: State<'_, AppState>, session_id: usize, prefix: String) -> CmdResult<Vec<VersionDto>> {
+    blocking(&state, session_id, move |s| Ok(s.vfs.engine().deleted_files(&prefix)?.into_iter().map(Into::into).collect())).await
 }
 
 /// Volta um arquivo a uma versão anterior (ou a grava em `dest`).
 #[tauri::command]
-pub async fn restore_version(state: State<'_, AppState>, id: i64, dest: Option<String>) -> CmdResult<()> {
-    blocking(&state, move |s| {
+pub async fn restore_version(state: State<'_, AppState>, session_id: usize, id: i64, dest: Option<String>) -> CmdResult<()> {
+    blocking(&state, session_id, move |s| {
         let engine = s.vfs.engine();
         let v = engine.meta().get_version(id)?.ok_or_else(|| anyhow!("versão não encontrada"))?;
         let target = dest.clone().unwrap_or_else(|| v.path.clone()).to_ascii_lowercase();
@@ -975,8 +1065,8 @@ pub async fn restore_version(state: State<'_, AppState>, id: i64, dest: Option<S
 }
 
 #[tauri::command]
-pub async fn delete_version(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
-    blocking(&state, move |s| {
+pub async fn delete_version(state: State<'_, AppState>, session_id: usize, id: i64) -> CmdResult<()> {
+    blocking(&state, session_id, move |s| {
         s.vfs.engine().delete_version(id)?;
         Ok(())
     })
@@ -985,8 +1075,8 @@ pub async fn delete_version(state: State<'_, AppState>, id: i64) -> CmdResult<()
 
 /// Apaga de vez o histórico de arquivos apagados.
 #[tauri::command]
-pub async fn purge_deleted(state: State<'_, AppState>, paths: Vec<String>) -> CmdResult<u64> {
-    blocking(&state, move |s| {
+pub async fn purge_deleted(state: State<'_, AppState>, session_id: usize, paths: Vec<String>) -> CmdResult<u64> {
+    blocking(&state, session_id, move |s| {
         let mut n = 0;
         for p in &paths {
             n += s.vfs.engine().meta().delete_versions_of(p)?;
@@ -1000,8 +1090,8 @@ pub async fn purge_deleted(state: State<'_, AppState>, paths: Vec<String>) -> Cm
 /// Baixa uma versão anterior para a pasta local `dest`, com o nome
 /// "arquivo (versão AAAA-MM-DD HHMM).ext".
 #[tauri::command]
-pub async fn download_version(state: State<'_, AppState>, id: i64, dest: String) -> CmdResult<String> {
-    let s = state.current()?;
+pub async fn download_version(state: State<'_, AppState>, session_id: usize, id: i64, dest: String) -> CmdResult<String> {
+    let s = state.current(session_id)?;
     let engine = Arc::clone(s.vfs.engine());
     let v = engine.meta().get_version(id)?.ok_or_else(|| CmdError::new("error", "versão não encontrada"))?;
     let name = files::name_of(&v.path);
@@ -1024,15 +1114,15 @@ pub struct PolicyDto {
 }
 
 #[tauri::command]
-pub async fn version_policy(state: State<'_, AppState>) -> CmdResult<PolicyDto> {
-    let p = state.current()?.vfs.engine().version_policy()?;
+pub async fn version_policy(state: State<'_, AppState>, session_id: usize) -> CmdResult<PolicyDto> {
+    let p = state.current(session_id)?.vfs.engine().version_policy()?;
     Ok(PolicyDto { keep: p.keep, max_days: p.max_days })
 }
 
 /// Muda a retenção; devolve quantas versões saíram.
 #[tauri::command]
-pub async fn set_version_policy(state: State<'_, AppState>, policy: PolicyDto) -> CmdResult<u64> {
-    blocking(&state, move |s| {
+pub async fn set_version_policy(state: State<'_, AppState>, session_id: usize, policy: PolicyDto) -> CmdResult<u64> {
+    blocking(&state, session_id, move |s| {
         let n = s.vfs.engine().set_version_policy(VersionPolicy { keep: policy.keep, max_days: policy.max_days })?;
         s.vfs.engine().activity().info(format!(
             "Retenção de versões: {} por arquivo{}.",
@@ -1083,16 +1173,17 @@ pub struct SyncResultDto {
 /// Sincroniza uma pasta local com a pasta `vdir` do repositório aberto. Cada
 /// ação chega também pelo evento `sync-action`.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn sync_folder(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, AppState>, session_id: usize,
     local: String,
     vdir: String,
     mode: String,
     delete: bool,
     dry_run: bool,
 ) -> CmdResult<SyncResultDto> {
-    let s = state.current()?;
+    let s = state.current(session_id)?;
     let mode = match mode.as_str() {
         "twoWay" => SyncMode::TwoWay,
         "push" => SyncMode::Push,
@@ -1109,7 +1200,7 @@ pub async fn sync_folder(
         if !dry_run {
             activity.info(format!("Sincronização: {}", a.describe()));
         }
-        let _ = app.emit("sync-action", SyncActionDto::from(a));
+        let _ = app.emit(&format!("sync-action-{session_id}"), SyncActionDto::from(a));
     })
     .await?;
     if !dry_run {
@@ -1133,4 +1224,63 @@ pub async fn sync_folder(
         uploaded_bytes: r.uploaded_bytes,
         downloaded_bytes: r.downloaded_bytes,
     })
+}
+
+#[cfg(test)]
+mod multi_tests {
+    use super::*;
+
+    async fn local(tmp: &tempfile::TempDir, name: &str) -> String {
+        let repo = tmp.path().join(name);
+        let cfg = BackendConfig::Local { path: tmp.path().join(format!("blocks-{name}")) };
+        infinityfs_app::create_repo(&repo, &cfg, None, EngineOptions::default()).await.unwrap();
+        repo.to_str().unwrap().to_owned()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sessions_are_independent_and_ids_are_not_reused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = AppState::default();
+        let path = local(&tmp, "a").await;
+        let a = open_inner(&state, path.clone(), None, None).await.unwrap();
+        let b = open_inner(&state, local(&tmp, "b").await, None, None).await.unwrap();
+        assert_eq!(state.all().len(), 2);
+        assert!(open_inner(&state, path.clone(), None, None).await.is_err());
+        state.current(a).unwrap().vfs.engine().meta().set_meta("test.only.a", "yes").unwrap();
+        assert!(state.current(b).unwrap().vfs.engine().meta().get_meta("test.only.a").unwrap().is_none());
+        close_inner(&state, a, false).await.unwrap();
+        assert!(state.current(b).is_ok());
+        let again = open_inner(&state, path, None, None).await.unwrap();
+        assert_ne!(a, again);
+        assert!(state.current(a).is_err());
+        close_inner(&state, again, false).await.unwrap();
+        close_inner(&state, b, false).await.unwrap();
+        assert!(!state.has_session());
+    }
+
+    #[cfg(all(windows, feature = "mount"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "Requer WinFsp e letras T e O livres"]
+    async fn winfsp_dual_drive() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let state = AppState::default();
+        let a = open_inner(&state, local(&tmp, "a").await, None, None).await.unwrap();
+        let b = open_inner(&state, local(&tmp, "b").await, None, None).await.unwrap();
+        let free = infinityfs_app::mount::free_drive_letters();
+        assert!(free.iter().any(|p| p == "T:") && free.iter().any(|p| p == "O:"));
+        mount_inner(&state, a, "T:".into()).unwrap();
+        assert_eq!(mount_inner(&state, b, "t:".into()).unwrap_err().code, "busy");
+        mount_inner(&state, b, "O:".into()).unwrap();
+        let t = r"T:\isolation.txt";
+        let o = r"O:\isolation.txt";
+        for (path, data) in [(t, b"first"), (o, b"other")] {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap().write_all(data).unwrap();
+        }
+        assert_eq!(std::fs::read(t).unwrap(), b"first");
+        assert_eq!(std::fs::read(o).unwrap(), b"other");
+        close_inner(&state, a, false).await.unwrap();
+        assert_eq!(std::fs::read(o).unwrap(), b"other");
+        close_inner(&state, b, false).await.unwrap();
+    }
 }

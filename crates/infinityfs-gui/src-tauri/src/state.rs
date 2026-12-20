@@ -1,7 +1,9 @@
-//! Estado da interface: o repositório aberto (motor, camada virtual,
+//! Estado da interface: os repositórios abertos (motor, camada virtual,
 //! montagem) e o login do Telegram em andamento.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +29,9 @@ pub struct Session {
     pub closing: AtomicBool,
     /// Operação de manutenção (verify, gc) em andamento.
     pub busy: AtomicBool,
+    pub operations: AtomicUsize,
+    pub skip_queue: AtomicBool,
+    pub close_lock: tokio::sync::Mutex<()>,
     backup_task: JoinHandle<()>,
     _lock: RepoLock,
 }
@@ -41,6 +46,9 @@ impl Session {
             mounted: Mutex::new(None),
             closing: AtomicBool::new(false),
             busy: AtomicBool::new(false),
+            operations: AtomicUsize::new(0),
+            skip_queue: AtomicBool::new(false),
+            close_lock: tokio::sync::Mutex::new(()),
             backup_task,
             _lock: lock,
         }
@@ -82,42 +90,70 @@ impl Drop for BusyGuard<'_> {
 
 #[derive(Default)]
 pub struct AppState {
-    session: Mutex<Option<Arc<Session>>>,
+    sessions: Mutex<BTreeMap<usize, Arc<Session>>>,
+    next: AtomicUsize,
+    pub mounting: Mutex<()>,
+    pub opening: tokio::sync::Mutex<()>,
+    pub exiting: AtomicBool,
     /// Canal para responder ao login do Telegram (código ou senha).
     pub login: Mutex<Option<std::sync::mpsc::Sender<String>>>,
     /// Aviso do início automático para a interface mostrar.
     pub notice: Mutex<Option<String>>,
 }
 
+/// Mantém a sessão viva inclusive durante cópias em segundo plano.
+pub struct Operation(Arc<Session>);
+
+impl std::ops::Deref for Operation {
+    type Target = Session;
+    fn deref(&self) -> &Session { &self.0 }
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) { self.0.operations.fetch_sub(1, Ordering::AcqRel); }
+}
+
 impl AppState {
     pub fn has_session(&self) -> bool {
-        self.session.lock().unwrap().is_some()
+        !self.sessions.lock().unwrap().is_empty()
     }
 
-    /// Repositório aberto (recusa se estiver fechando).
-    pub fn current(&self) -> CmdResult<Arc<Session>> {
-        let s = self.peek().ok_or_else(|| CmdError::new("notOpen", "nenhum repositório aberto"))?;
-        if s.closing.load(Ordering::Acquire) {
-            return Err(CmdError::new("notOpen", "o repositório está sendo fechado"));
+    pub fn all(&self) -> Vec<(usize, Arc<Session>)> {
+        self.sessions.lock().unwrap().iter().map(|(&id,s)| (id,Arc::clone(s))).collect()
+    }
+
+    pub fn peek(&self, id: usize) -> Option<Arc<Session>> {
+        self.sessions.lock().unwrap().get(&id).cloned()
+    }
+
+    // O mesmo mutex protege a admissão de operações e a transição para fechamento.
+    pub fn current(&self, id: usize) -> CmdResult<Operation> {
+        let map = self.sessions.lock().unwrap();
+        let s = map.get(&id).filter(|s| !s.closing.load(Ordering::Acquire))
+            .ok_or_else(|| CmdError::new("notOpen", "sessão encerrada ou em fechamento"))?;
+        s.operations.fetch_add(1, Ordering::AcqRel);
+        Ok(Operation(Arc::clone(s)))
+    }
+
+    pub fn begin_close(&self, id: usize, force: bool) -> Option<Arc<Session>> {
+        let map = self.sessions.lock().unwrap();
+        let s = map.get(&id)?;
+        s.closing.store(true, Ordering::Release);
+        if force { s.skip_queue.store(true, Ordering::Release); }
+        Some(Arc::clone(s))
+    }
+
+    pub fn install(&self, s: Session) -> CmdResult<usize> {
+        let mut map = self.sessions.lock().unwrap();
+        if map.values().any(|other| other.repo == s.repo) {
+            return Err(CmdError::new("busy", "repositório já aberto"));
         }
-        Ok(s)
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        map.insert(id, Arc::new(s));
+        Ok(id)
     }
 
-    /// Repositório aberto, mesmo durante o fechamento (para o monitor).
-    pub fn peek(&self) -> Option<Arc<Session>> {
-        self.session.lock().unwrap().clone()
-    }
-
-    pub fn install(&self, s: Session) -> CmdResult<()> {
-        let mut slot = self.session.lock().unwrap();
-        if slot.is_some() {
-            return Err(CmdError::new("error", "feche o repositório atual antes de abrir outro"));
-        }
-        *slot = Some(Arc::new(s));
-        Ok(())
-    }
-
-    pub fn take(&self) -> Option<Arc<Session>> {
-        self.session.lock().unwrap().take()
+    pub fn remove(&self, id: usize) {
+        self.sessions.lock().unwrap().remove(&id);
     }
 }

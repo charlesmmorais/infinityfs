@@ -2,11 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, fileName, fmtTime, human, parentPath, Version } from "./api";
+import { useRepoApi, errorMessage, fileName, fmtTime, human, parentPath, Version } from "./api";
 import { Modal, Spinner, useToast } from "./ui";
 import { t } from "./i18n";
 
 export default function TrashDialog(props: { cwd: string; onClose: (changed: boolean) => void }) {
+  const api = useRepoApi();
   const [all, setAll] = useState(props.cwd === "/");
   const [items, setItems] = useState<Version[] | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());

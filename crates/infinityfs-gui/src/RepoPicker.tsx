@@ -21,9 +21,10 @@ function loadExtra(): string[] {
   }
 }
 
-export default function RepoPicker({ onOpened, updates }: { onOpened: () => void; updates: import("react").ReactNode }) {
+export default function RepoPicker({ onOpened, updates, opened }: { opened: string[]; onOpened: (id: number) => void; updates: import("react").ReactNode }) {
   const [repos, setRepos] = useState<RepoInfo[] | null>(null);
   const [extra, setExtra] = useState<string[]>(loadExtra);
+  const [microsoft, setMicrosoft] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [unlocking, setUnlocking] = useState<RepoInfo | null>(null);
   const [login, setLogin] = useState<{ repo: RepoInfo; apiId?: number } | null>(null);
@@ -59,9 +60,9 @@ export default function RepoPicker({ onOpened, updates }: { onOpened: () => void
 
   const openRepo = async (r: RepoInfo, passphrase: string | null) => {
     try {
-      await api.openRepo(r.path, passphrase);
+      const id = await api.openRepo(r.path, passphrase);
       setUnlocking(null);
-      onOpened();
+      onOpened(id);
     } catch (e) {
       const code = errorCode(e);
       if (code === "telegramLogin") {
@@ -75,6 +76,8 @@ export default function RepoPicker({ onOpened, updates }: { onOpened: () => void
       }
     }
   };
+
+  const available = repos?.filter(r => !opened.includes(r.path)) ?? [];
 
   return (
     <div className="picker">
@@ -101,14 +104,14 @@ export default function RepoPicker({ onOpened, updates }: { onOpened: () => void
 
       {repos === null ? (
         <Spinner />
-      ) : repos.length === 0 ? (
+      ) : available.length === 0 ? (
         <div className="empty">
-          <p>{t("Nenhum repositório encontrado.")}</p>
+          <p>{opened.length ? t("Todos os repositórios estão abertos.") : t("Nenhum repositório encontrado.")}</p>
           <p className="muted">{t("Crie um novo ou adicione a pasta de um repositório existente.")}</p>
         </div>
       ) : (
         <div className="cards">
-          {repos.map((r) => (
+          {available.map((r) => (
             <div key={r.path} className={`card ${r.error ? "bad" : ""}`}>
               <div className="row between">
                 <h3>{r.name}</h3>
@@ -145,6 +148,19 @@ export default function RepoPicker({ onOpened, updates }: { onOpened: () => void
                     {t("Esquecer")}
                   </button>
                 )}
+                {r.backend === "onedrive" && (
+                  <button disabled={microsoft !== null} onClick={async () => {
+                    setMicrosoft("");
+                    try {
+                      await api.oneDriveLogin(r.path, setMicrosoft);
+                      toast("info", t("Sessão Microsoft renovada."));
+                    } catch (e) {
+                      toast("error", errorMessage(e));
+                    } finally {
+                      setMicrosoft(null);
+                    }
+                  }}>{t("Reconectar OneDrive")}</button>
+                )}
                 {r.backend === "telegram" && r.telegramLoggedIn === false && (
                   <button onClick={() => setLogin({ repo: r })}>{t("Login no Telegram")}</button>
                 )}
@@ -166,6 +182,9 @@ export default function RepoPicker({ onOpened, updates }: { onOpened: () => void
         </div>
       )}
 
+      {microsoft !== null && <Modal title="Microsoft OneDrive" footer={<Spinner />}>
+        {microsoft && <p>{t("Abra https://microsoft.com/devicelogin no navegador e informe o código")} <strong>{microsoft}</strong>. {t("Confira o aplicativo e a conta. Não compartilhe este código.")}</p>}
+      </Modal>}
       {unlocking && <UnlockDialog repo={unlocking} onCancel={() => setUnlocking(null)} onSubmit={(p) => openRepo(unlocking, p)} />}
       {creating && (
         <NewRepoDialog

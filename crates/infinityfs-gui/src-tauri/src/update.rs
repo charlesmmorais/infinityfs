@@ -465,7 +465,7 @@ mod tests {
         let policy = Policy::parse(&auth, &root_key).unwrap();
         let good = b"#!/bin/sh\ntouch \"$(dirname \"$0\")/ready\"\n";
         let bad = b"#!/bin/sh\nexit 1\n";
-        for (version, bytes) in [("1.5.0", &good[..]), ("1.6.0", &bad[..])] {
+        for (version, bytes) in [("1.6.0", &good[..]), ("1.7.0", &bad[..])] {
             let dir = root.join(version);
             fs::create_dir(&dir).unwrap();
             fs::write(dir.join(target()), bytes).unwrap();
@@ -476,11 +476,11 @@ mod tests {
             state.save(root).unwrap();
             assert!(dispatch_at(root, &root_key, &policy).unwrap());
             let state = State::load(root).unwrap();
-            assert_eq!(state.active.as_deref(), Some("1.5.0"));
+            assert_eq!(state.active.as_deref(), Some("1.6.0"));
             assert!(!state.trial);
         }
-        assert_eq!(State::load(root).unwrap().failed.as_deref(), Some("1.6.0"));
-        fs::write(root.join("1.5.0").join(target()), b"invalid").unwrap();
+        assert_eq!(State::load(root).unwrap().failed.as_deref(), Some("1.7.0"));
+        fs::write(root.join("1.6.0").join(target()), b"invalid").unwrap();
         assert!(!dispatch_at(root, &root_key, &policy).unwrap());
         assert!(State::load(root).unwrap().active.is_none());
     }

@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-app"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -2293,15 +2293,17 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-backends"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "form_urlencoded",
  "grammers-client",
  "grammers-session",
  "hex",
  "hmac 0.12.1",
  "infinityfs-core",
+ "keyring",
  "reqwest",
  "rustls",
  "serde",
@@ -2313,7 +2315,7 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-cli"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2328,7 +2330,7 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -2346,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-gui"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -2375,14 +2377,14 @@ dependencies = [
 
 [[package]]
 name = "infinityfs-macfuse"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "fuser",
 ]
 
 [[package]]
 name = "infinityfs-vfs"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "fuser",
  "infinityfs-backends",

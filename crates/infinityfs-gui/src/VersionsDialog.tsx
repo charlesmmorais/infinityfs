@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, Entry, errorMessage, fmtTime, human, Version } from "./api";
+import { useRepoApi, Entry, errorMessage, fmtTime, human, Version } from "./api";
 import { Modal, Spinner, useToast } from "./ui";
 import { t } from "./i18n";
 
 export default function VersionsDialog(props: { entry: Entry; onClose: (changed: boolean) => void }) {
+  const api = useRepoApi();
   const { entry } = props;
   const [versions, setVersions] = useState<Version[] | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
