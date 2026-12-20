@@ -88,6 +88,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::list_repos,
             commands::create_repo,
+            commands::onedrive_login,
             commands::open_repo,
             commands::close_repo,
             commands::exit_app,

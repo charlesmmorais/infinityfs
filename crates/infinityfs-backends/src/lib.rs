@@ -21,3 +21,6 @@ pub use s3::{S3Backend, S3Config};
 pub use telegram::{qr_login_url, ChatHandle, ChatInfo, Target as TelegramTarget, TelegramBackend, DEFAULT_CHANNEL_NAME};
 #[cfg(feature = "http")]
 pub use webdav::{WebDavBackend, WebDavConfig};
+
+#[cfg(feature = "http")]
+pub mod onedrive;

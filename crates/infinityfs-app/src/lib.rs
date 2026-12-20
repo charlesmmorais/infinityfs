@@ -39,6 +39,9 @@ pub const MACHINE_KEYS: &[&str] = &[
     "s3.path_style",
     "secret.s3.access_key",
     "secret.s3.secret_key",
+    "onedrive.client",
+    "onedrive.folder",
+    "onedrive.id",
     "webdav.url",
     "secret.webdav.username",
     "secret.webdav.password",
@@ -71,6 +74,7 @@ pub enum BackendConfig {
     Local { path: PathBuf },
     Telegram { api_id: i32, target: String },
     S3(S3Settings),
+    OneDrive { client: String, folder: String, id: String },
     WebDav(WebDavSettings),
 }
 
@@ -139,6 +143,7 @@ impl BackendConfig {
                 None => target.clone(),
             },
             BackendConfig::S3(s) => s.location(),
+            BackendConfig::OneDrive { folder, .. } => format!("OneDrive / {folder}"),
             BackendConfig::WebDav(w) => w.url.clone(),
         }
     }
@@ -149,6 +154,7 @@ impl BackendConfig {
             BackendConfig::Local { .. } => "local",
             BackendConfig::Telegram { .. } => "telegram",
             BackendConfig::S3(_) => "s3",
+            BackendConfig::OneDrive { .. } => "onedrive",
             BackendConfig::WebDav(_) => "webdav",
         }
     }
@@ -243,6 +249,12 @@ pub fn write_backend_config(meta: &MetadataStore, cfg: &BackendConfig) -> Result
             meta.set_meta("secret.s3.access_key", &c.access_key)?;
             meta.set_meta("secret.s3.secret_key", &c.secret_key)?;
         }
+        BackendConfig::OneDrive { client, folder, id } => {
+            meta.set_meta("backend", "onedrive")?;
+            meta.set_meta("onedrive.client", client)?;
+            meta.set_meta("onedrive.folder", folder)?;
+            meta.set_meta("onedrive.id", id)?;
+        }
         BackendConfig::WebDav(c) => {
             meta.set_meta("backend", "webdav")?;
             meta.set_meta("webdav.url", c.url.trim())?;
@@ -275,6 +287,11 @@ pub fn read_backend_config(meta: &MetadataStore) -> Result<BackendConfig> {
                 secret_key: get("secret.s3.secret_key")?,
             })
         }
+        Some("onedrive") => BackendConfig::OneDrive {
+            client: meta.get_meta_str("onedrive.client")?.ok_or_else(|| anyhow!("onedrive.client ausente"))?,
+            folder: meta.get_meta_str("onedrive.folder")?.ok_or_else(|| anyhow!("onedrive.folder ausente"))?,
+            id: meta.get_meta_str("onedrive.id")?.ok_or_else(|| anyhow!("onedrive.id ausente"))?,
+        },
         Some("webdav") => BackendConfig::WebDav(WebDavSettings {
             url: meta.get_meta_str("webdav.url")?.ok_or_else(|| anyhow!("webdav.url ausente"))?,
             username: meta.get_meta_str("secret.webdav.username")?.unwrap_or_default(),
@@ -333,6 +350,10 @@ pub async fn build_backend(repo: &Path, cfg: &BackendConfig, connect: bool) -> R
             username: c.username.clone(),
             password: c.password.clone(),
         })?),
+        #[cfg(feature = "http")]
+        BackendConfig::OneDrive { client, folder, id } => Box::new(infinityfs_backends::onedrive::OneDriveBackend::new(client, folder, id)?),
+        #[cfg(not(feature = "http"))]
+        BackendConfig::OneDrive { .. } => bail!("esta compilação não inclui OneDrive"),
         #[cfg(not(feature = "http"))]
         BackendConfig::S3(_) | BackendConfig::WebDav(_) => bail!("esta compilação não inclui os backends S3 e WebDAV"),
     })
@@ -342,7 +363,7 @@ pub async fn build_backend(repo: &Path, cfg: &BackendConfig, connect: bool) -> R
 /// bucket/pasta existentes), com um objeto de teste. Só para S3 e WebDAV: no
 /// Telegram isso deixaria mensagens no histórico.
 pub async fn probe_backend(cfg: &BackendConfig, backend: &dyn StorageBackend) -> Result<()> {
-    if !matches!(cfg, BackendConfig::S3(_) | BackendConfig::WebDav(_)) {
+    if !matches!(cfg, BackendConfig::OneDrive { .. } | BackendConfig::S3(_) | BackendConfig::WebDav(_)) {
         return Ok(());
     }
     let r = backend.put("ifsprobe", b"InfinityFS".to_vec()).await?;

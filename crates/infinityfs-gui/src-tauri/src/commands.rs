@@ -114,6 +114,8 @@ pub struct NewRepo {
     name: String,
     /// `local`, `telegram`, `s3` ou `webdav`.
     backend: String,
+    client_id: Option<String>,
+    folder: Option<String>,
     blocks_path: Option<String>,
     api_id: Option<i32>,
     target: Option<String>,
@@ -177,8 +179,34 @@ fn remote_config(backend: &str, s3: Option<S3Spec>, webdav: Option<WebDavSpec>) 
     })
 }
 
+async fn microsoft(client: &str, folder: &str, expected: Option<&str>, channel: tauri::ipc::Channel<String>) -> CmdResult<String> {
+    #[cfg(feature = "http")]
+    {
+        Ok(infinityfs_backends::onedrive::authorize(client, folder, expected, |code| {
+            channel.send(code.to_owned()).map_err(|_| infinityfs_core::Error::Backend("janela de login fechada".into()))
+        }).await?)
+    }
+    #[cfg(not(feature = "http"))]
+    {
+        let _ = (client, folder, expected, channel);
+        Err(CmdError::new("error", "esta compilação não inclui OneDrive"))
+    }
+}
+
 #[tauri::command]
-pub async fn create_repo(req: NewRepo) -> CmdResult<RepoInfo> {
+pub async fn onedrive_login(path: String, channel: tauri::ipc::Channel<String>) -> CmdResult<()> {
+    let repo = PathBuf::from(path);
+    let _lock = RepoLock::acquire(&repo)?;
+    let cfg = infinityfs_app::read_backend_config(&infinityfs_app::open_meta(&repo)?)?;
+    let BackendConfig::OneDrive { client, folder, id } = cfg else {
+        return Err(CmdError::new("error", "o repositório não usa OneDrive"));
+    };
+    microsoft(&client, &folder, Some(&id), channel).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn create_repo(req: NewRepo, channel: tauri::ipc::Channel<String>) -> CmdResult<RepoInfo> {
     let name = req.name.trim();
     if name.is_empty() {
         return Err(CmdError::new("error", "informe o nome do repositório"));
@@ -192,6 +220,18 @@ pub async fn create_repo(req: NewRepo) -> CmdResult<RepoInfo> {
         infinityfs_app::repos_root().join(name)
     };
     let cfg = match req.backend.as_str() {
+        "onedrive" => {
+            if path.join(infinityfs_app::DB_FILE).exists() {
+                return Err(CmdError::new("error", "já existe um índice local com esse nome"));
+            }
+            if req.passphrase.as_ref().is_some_and(|s| s.chars().count() < 12) {
+                return Err(CmdError::new("error", "use uma senha com pelo menos 12 caracteres"));
+            }
+            let client = req.client_id.unwrap_or_default();
+            let folder = req.folder.unwrap_or_default();
+            let id = microsoft(&client, &folder, None, channel).await?;
+            BackendConfig::OneDrive { client, folder, id }
+        }
         "local" => {
             let blocks = req.blocks_path.filter(|p| !p.trim().is_empty());
             BackendConfig::Local { path: blocks.ok_or_else(|| CmdError::new("error", "escolha a pasta dos blocos"))?.into() }

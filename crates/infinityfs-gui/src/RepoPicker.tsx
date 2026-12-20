@@ -24,6 +24,7 @@ function loadExtra(): string[] {
 export default function RepoPicker({ onOpened, updates }: { onOpened: () => void; updates: import("react").ReactNode }) {
   const [repos, setRepos] = useState<RepoInfo[] | null>(null);
   const [extra, setExtra] = useState<string[]>(loadExtra);
+  const [microsoft, setMicrosoft] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [unlocking, setUnlocking] = useState<RepoInfo | null>(null);
   const [login, setLogin] = useState<{ repo: RepoInfo; apiId?: number } | null>(null);
@@ -145,6 +146,19 @@ export default function RepoPicker({ onOpened, updates }: { onOpened: () => void
                     {t("Esquecer")}
                   </button>
                 )}
+                {r.backend === "onedrive" && (
+                  <button disabled={microsoft !== null} onClick={async () => {
+                    setMicrosoft("");
+                    try {
+                      await api.oneDriveLogin(r.path, setMicrosoft);
+                      toast("info", t("Sessão Microsoft renovada."));
+                    } catch (e) {
+                      toast("error", errorMessage(e));
+                    } finally {
+                      setMicrosoft(null);
+                    }
+                  }}>{t("Reconectar OneDrive")}</button>
+                )}
                 {r.backend === "telegram" && r.telegramLoggedIn === false && (
                   <button onClick={() => setLogin({ repo: r })}>{t("Login no Telegram")}</button>
                 )}
@@ -166,6 +180,9 @@ export default function RepoPicker({ onOpened, updates }: { onOpened: () => void
         </div>
       )}
 
+      {microsoft !== null && <Modal title="Microsoft OneDrive" footer={<Spinner />}>
+        {microsoft && <p>{t("Abra https://microsoft.com/devicelogin no navegador e informe o código")} <strong>{microsoft}</strong>. {t("Confira o aplicativo e a conta. Não compartilhe este código.")}</p>}
+      </Modal>}
       {unlocking && <UnlockDialog repo={unlocking} onCancel={() => setUnlocking(null)} onSubmit={(p) => openRepo(unlocking, p)} />}
       {creating && (
         <NewRepoDialog

@@ -8,6 +8,9 @@ import { Modal, Spinner } from "./ui";
 import { t } from "./i18n";
 
 export default function NewRepoDialog(props: { onCancel: () => void; onCreated: (r: RepoInfo) => void }) {
+  const [clientId, setClientId] = useState("");
+  const [folder, setFolder] = useState("");
+  const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [backend, setBackend] = useState<BackendKind>("local");
   const [s3, setS3] = useState(emptyS3);
@@ -33,6 +36,8 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
     if (backend === "telegram" && destKind === "new" && !channelName.trim()) return t("Dê um nome ao canal.");
     if (backend === "telegram" && destKind === "other" && !otherTarget.trim())
       return t("Informe o @nome ou o id do canal ou grupo.");
+    if (backend === "onedrive" && !clientId.trim()) return t("Informe o ID do aplicativo Microsoft Entra.");
+    if (backend === "onedrive" && !/^[a-zA-Z0-9_-]{1,64}$/.test(folder.trim())) return t("Pasta remota: use letras sem acento, números, - ou _.");
     if (backend === "s3") {
       const p = s3Problem(s3);
       if (p) return p;
@@ -58,17 +63,20 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
       const r = await api.createRepo({
         name: name.trim(),
         backend,
+        clientId: backend === "onedrive" ? clientId.trim() : undefined,
+        folder: backend === "onedrive" ? folder.trim() : undefined,
         blocksPath: backend === "local" ? blocksPath : undefined,
         apiId: backend === "telegram" ? Number(apiId) : undefined,
         target: backend === "telegram" ? target : undefined,
         s3: backend === "s3" ? s3 : undefined,
         webdav: backend === "webdav" ? webdav : undefined,
         passphrase: encrypt ? pass : null,
-      });
+      }, setCode);
       props.onCreated(r);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
+      setCode("");
       setBusy(false);
     }
   };
@@ -90,6 +98,8 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
         </>
       }
     >
+      {code && <p role="status">{t("Abra https://microsoft.com/devicelogin no navegador e informe o código")} <strong>{code}</strong>. {t("Confira o aplicativo e a conta. Não compartilhe este código.")}</p>}
+      <div inert={busy || undefined}>
       <label>
         {t("Nome")}
         <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("ex.: fotos")} />
@@ -97,12 +107,15 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
 
       <fieldset>
         <legend>{t("Onde guardar os blocos")}</legend>
-        <div className="segmented">
+        <div className="segmented" style={{ flexWrap: "wrap" }}>
           <button className={backend === "local" ? "on" : ""} onClick={() => setBackend("local")}>
             {t("Pasta / disco")}
           </button>
           <button className={backend === "telegram" ? "on" : ""} onClick={() => setBackend("telegram")}>
             Telegram
+          </button>
+          <button className={backend === "onedrive" ? "on" : ""} onClick={() => setBackend("onedrive")}>
+            OneDrive
           </button>
           <button className={backend === "s3" ? "on" : ""} onClick={() => setBackend("s3")}>
             S3
@@ -117,6 +130,17 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
           {backend === "s3" && t("AWS S3 ou compatível: Backblaze B2, Cloudflare R2, Wasabi, MinIO…")}
           {backend === "webdav" && t("Nextcloud, ownCloud, Synology/QNAP, Koofr, Box e outros servidores WebDAV.")}
         </p>
+        {backend === "onedrive" && (
+          <>
+            <label>{t("ID do aplicativo Microsoft Entra")}
+              <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+            </label>
+            <label>{t("Nova pasta dentro da pasta do aplicativo no OneDrive")}
+              <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="projetos" />
+            </label>
+            <p className="muted small">{t("Ao criar, use o código exibido para entrar na Microsoft. A senha abaixo é exclusiva do repositório.")}</p>
+          </>
+        )}
         {backend === "local" && (
           <label>
             {t("Pasta dos blocos")}
@@ -192,6 +216,7 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
           <p className="warn small">{t("Sem criptografia o provedor poderá ler seus arquivos.")}</p>
         )}
       </fieldset>
+      </div>
       {error && <p className="error">{error}</p>}
     </Modal>
   );

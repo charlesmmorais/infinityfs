@@ -54,6 +54,7 @@ pub fn describe(cfg: &BackendConfig) -> Result<String> {
             c.bucket.trim(),
             c.prefix.trim_matches('/')
         ),
+        BackendConfig::OneDrive { id, .. } => format!("onedrive:{id}"),
         BackendConfig::WebDav(c) => format!("webdav:{}", c.url.trim().trim_end_matches('/')),
     })
 }

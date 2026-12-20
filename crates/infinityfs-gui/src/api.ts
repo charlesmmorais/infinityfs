@@ -1,6 +1,6 @@
 // Ponte com o backend em Rust (comandos do Tauri) e utilidades de formatação.
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { locale, t } from "./i18n";
 
 export interface RepoInfo {
@@ -81,7 +81,7 @@ export interface Entry {
   uploading: boolean;
 }
 
-export type BackendKind = "local" | "telegram" | "s3" | "webdav";
+export type BackendKind = "local" | "telegram" | "s3" | "webdav" | "onedrive";
 
 export interface S3Spec {
   endpoint: string;
@@ -102,6 +102,8 @@ export interface WebDavSpec {
 export interface NewRepo {
   name: string;
   backend: BackendKind;
+  clientId?: string;
+  folder?: string;
   blocksPath?: string;
   apiId?: number;
   target?: string;
@@ -209,7 +211,16 @@ export function errorCode(e: unknown): CmdError["code"] | undefined {
 
 export const api = {
   listRepos: (extra: string[]) => invoke<RepoInfo[]>("list_repos", { extra }),
-  createRepo: (req: NewRepo) => invoke<RepoInfo>("create_repo", { req }),
+  createRepo: (req: NewRepo, show: (code: string) => void) => {
+    const channel = new Channel<string>();
+    channel.onmessage = show;
+    return invoke<RepoInfo>("create_repo", { req, channel });
+  },
+  oneDriveLogin: (path: string, show: (code: string) => void) => {
+    const channel = new Channel<string>();
+    channel.onmessage = show;
+    return invoke<void>("onedrive_login", { path, channel });
+  },
   openRepo: (path: string, passphrase: string | null) => invoke<void>("open_repo", { path, passphrase }),
   closeRepo: (force: boolean) => invoke<void>("close_repo", { force }),
   exitApp: () => invoke<void>("exit_app"),
@@ -290,6 +301,7 @@ export function backendLabel(b: string | null | undefined): string {
   if (b === "local") return t("Pasta local");
   if (b === "telegram") return "Telegram";
   if (b === "s3") return "S3";
+  if (b === "onedrive") return "Microsoft OneDrive";
   if (b === "webdav") return "WebDAV";
   return b ?? t("desconhecido");
 }

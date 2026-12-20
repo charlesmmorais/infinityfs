@@ -11,6 +11,10 @@ use reqwest::{Client, RequestBuilder, Response, StatusCode};
 const ATTEMPTS: u32 = 4;
 
 pub(crate) fn client() -> Result<Client> {
+    make_client(reqwest::redirect::Policy::default())
+}
+
+pub(crate) fn make_client(policy: reqwest::redirect::Policy) -> Result<Client> {
     // O reqwest foi compilado sem provedor de criptografia embutido: instala o
     // ring como padrão do processo (se outro já foi instalado, tudo bem). As
     // trocas de chave pós-quânticas só existem no aws-lc, que exigiria cmake
@@ -18,6 +22,7 @@ pub(crate) fn client() -> Result<Client> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
+        .redirect(policy)
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(120))
         .user_agent(concat!("infinityfs/", env!("CARGO_PKG_VERSION")))

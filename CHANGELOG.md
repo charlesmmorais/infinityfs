@@ -1,5 +1,12 @@
 # Histórico de mudanças
 
+## [1.5.0](docs/onedrive.md) — em desenvolvimento
+
+- Novo backend Microsoft Graph com autorização por código de dispositivo e renovação via cofre do sistema.
+- Criação e reconexão no aplicativo e na CLI. A montagem utiliza o WinFsp existente no Windows.
+- Cada índice usa uma pasta própria do aplicativo no OneDrive. Restauração pela CLI e roteiro de teste com índice limpo.
+- A publicação assinada requer autorização de versão que inclua a série 1.5.x.
+
 ## [1.4.0](docs/updates.md) — em desenvolvimento
 
 - A interface consulta versões estáveis assinadas e pode preparar a próxima versão em segundo plano. A ativação ocorre quando o aplicativo é aberto novamente.

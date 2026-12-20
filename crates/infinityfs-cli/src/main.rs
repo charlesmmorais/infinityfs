@@ -44,11 +44,21 @@ enum BackendKind {
     /// WebDAV (Nextcloud, ownCloud, NAS…).
     #[cfg(feature = "http")]
     Webdav,
+    #[cfg(feature = "http")]
+    Onedrive,
 }
 
 /// Onde ficam os blocos. Cada backend usa só as opções marcadas com o nome dele.
 #[derive(clap::Args, Default)]
 struct BackendArgs {
+    /// [onedrive] ID público do aplicativo no Microsoft Entra.
+    #[cfg(feature = "http")]
+    #[arg(long, env = "INFINITYFS_ONEDRIVE_CLIENT_ID")]
+    client_id: Option<String>,
+    /// [onedrive] Nome da pasta remota dentro de Apps/InfinityFS.
+    #[cfg(feature = "http")]
+    #[arg(long)]
+    folder: Option<String>,
     /// [local] Pasta dos blocos.
     #[arg(long)]
     path: Option<PathBuf>,
@@ -155,6 +165,10 @@ enum Cmd {
         #[arg(long)]
         no_encryption: bool,
     },
+    /// Renovar o acesso à mesma conta e pasta do OneDrive.
+    #[cfg(feature = "http")]
+    #[command(name = "onedrive-login")]
+    OneDriveLogin,
     /// Faz login no Telegram (uma vez por repositório): por QR Code, ou com --phone pelo código.
     #[cfg(feature = "telegram")]
     Login {
@@ -332,7 +346,7 @@ async fn run(cli: Cli) -> Result<()> {
             if infinityfs_app::summarize(&repo).is_ok_and(|s| s.initialized) {
                 bail!("já existe um repositório em {}", repo.display());
             }
-            let cfg = backend_config(backend, at)?;
+            let cfg = backend_config(backend, at, false).await?;
             let passphrase = if no_encryption {
                 eprintln!("aviso: repositório SEM criptografia: o provedor poderá ler seus arquivos.");
                 None
@@ -360,6 +374,15 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
 
+        #[cfg(feature = "http")]
+        Cmd::OneDriveLogin => {
+            let _lock = RepoLock::acquire(&repo)?;
+            let BackendConfig::OneDrive { client, folder, id } = infinityfs_app::read_backend_config(&open_meta(&repo)?)? else {
+                bail!("o repositório não usa OneDrive");
+            };
+            infinityfs_backends::onedrive::authorize(&client, &folder, Some(&id), microsoft_code).await?;
+            println!("Sessão Microsoft renovada.");
+        }
         #[cfg(feature = "telegram")]
         Cmd::Login { phone, api_hash, api_id } => {
             let tg = infinityfs_app::telegram_for(&repo, api_id).await?;
@@ -506,7 +529,7 @@ async fn run(cli: Cli) -> Result<()> {
             match backend.as_str() {
                 "local" => println!("  pasta:        {}", meta.get_meta_str("local.path")?.unwrap_or_default()),
                 "telegram" => println!("  destino:      {}", meta.get_meta_str("telegram.target")?.unwrap_or_default()),
-                "s3" | "webdav" => {
+                "s3" | "webdav" | "onedrive" => {
                     if let Some(loc) = infinityfs_app::summarize(&repo)?.location {
                         println!("  destino:      {loc}");
                     }
@@ -651,7 +674,7 @@ Para usar um deles: {} migrate --backend telegram --target=<id>", cmd(&repo));
             if matches!(backend, BackendKind::Telegram) && at.target.is_none() {
                 bail!("informe o destino: --target=<id> (veja `{} telegram-chats`) ou --target @canal", cmd(&repo));
             }
-            let new = backend_config(backend, at)?;
+            let new = backend_config(backend, at, false).await?;
             if let Some(dest) = infinityfs_app::migrate::pending_migration(&repo)? {
                 println!("Retomando a migração para {dest}.");
             }
@@ -1004,8 +1027,14 @@ fn login_hint(repo: &Path, e: anyhow::Error) -> anyhow::Error {
     }
 }
 
+#[cfg(feature = "http")]
+fn microsoft_code(code: &str) -> infinityfs_core::Result<()> {
+    eprintln!("Abra https://microsoft.com/devicelogin e informe {code}. Confira o aplicativo e a conta. Não compartilhe o código.");
+    Ok(())
+}
+
 /// Configuração do backend a partir das opções da linha de comando.
-fn backend_config(kind: BackendKind, at: BackendArgs) -> Result<BackendConfig> {
+async fn backend_config(kind: BackendKind, at: BackendArgs, _restore: bool) -> Result<BackendConfig> {
     let need = |v: Option<String>, flag: &str| v.filter(|s| !s.trim().is_empty()).ok_or_else(|| anyhow!("{flag} é obrigatório para esse backend"));
     Ok(match kind {
         BackendKind::Local => BackendConfig::Local { path: at.path.ok_or_else(|| anyhow!("--path é obrigatório para o backend local"))? },
@@ -1031,6 +1060,13 @@ fn backend_config(kind: BackendKind, at: BackendArgs) -> Result<BackendConfig> {
                 access_key,
                 secret_key,
             })
+        }
+        #[cfg(feature = "http")]
+        BackendKind::Onedrive => {
+            let client = need(at.client_id, "--client-id")?;
+            let folder = need(at.folder, "--folder")?;
+            let id = infinityfs_backends::onedrive::authorize(&client, &folder, _restore.then_some(""), microsoft_code).await?;
+            BackendConfig::OneDrive { client, folder, id }
         }
         #[cfg(feature = "http")]
         BackendKind::Webdav => {
@@ -1088,7 +1124,7 @@ async fn restore(repo: &Path, kind: Option<BackendKind>, at: BackendArgs, force:
     // Índice provisório só com a configuração do backend (permite `login` antes do restore).
     let cfg = MetadataStore::open(&db)?;
     if let Some(kind) = kind {
-        infinityfs_app::write_backend_config(&cfg, &backend_config(kind, at)?)?;
+        infinityfs_app::write_backend_config(&cfg, &backend_config(kind, at, true).await?)?;
     }
     if cfg.get_meta_str("backend")?.is_none() {
         bail!(

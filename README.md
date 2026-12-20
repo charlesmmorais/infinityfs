@@ -22,12 +22,16 @@ pela linha de comando.
 > serviço de armazenamento, não oferece SLA e pode limitar, bloquear ou apagar a conta (e com ela os
 > blocos) a qualquer momento. Para a cópia principal, prefira uma pasta, um disco externo, S3 ou WebDAV.
 
+## OneDrive no Windows · prévia 1.5.0
+
+A opção **OneDrive** usa o Microsoft Graph e a montagem WinFsp existente. Consulte o [guia de configuração e teste](docs/onedrive.md) para registrar o aplicativo, autorizar a conta e montar a unidade.
+
 ## Recursos
 
 - **Criptografia de ponta a ponta**: AES-256-GCM com chave derivada da senha (scrypt). O provedor
   só vê blocos opacos com nomes aleatórios.
-- **Quatro backends**, com **migração** entre eles sem decifrar nada: pasta local/HD externo,
-  Telegram (canal privado criado automaticamente), S3 e WebDAV.
+- **Cinco backends**, com **migração** entre eles sem decifrar nada: pasta local/HD externo,
+  Telegram (canal privado criado automaticamente), S3, WebDAV e OneDrive (destino de migração pela CLI).
 - **Deduplicação e compressão**: blocos cortados pelo conteúdo (FastCDC), então editar um arquivo grande reenvia só o trecho alterado; blocos repetidos são enviados uma vez só; zstd antes de cifrar.
 - **[Envio adaptativo e limpeza de versões em lote](docs/uploads.md)** · [v1.3.0](CHANGELOG.md)
 - **[Atualização assinada e recuperação](docs/updates.md)** · ML-DSA-65 · Na tela de repositórios, abra **Atualizações**. A primeira instalação da série 1.4 é manual. Depois, você pode ativar a preparação automática de versões assinadas da interface.
