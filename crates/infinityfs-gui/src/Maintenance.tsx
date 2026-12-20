@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
-  api,
+  useRepoApi,
   backendLabel,
   errorMessage,
   fmtTime,
@@ -16,9 +16,10 @@ import {
 } from "./api";
 import { Spinner, useToast } from "./ui";
 import { LanguageSelect } from "./LanguageSelect";
-import { t, tx } from "./i18n";
+import { t } from "./i18n";
 
 export default function Maintenance({ status }: { status: Status }) {
+  const api = useRepoApi();
   const repo = status.repo!;
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyResult | null>(null);
@@ -194,6 +195,7 @@ export default function Maintenance({ status }: { status: Status }) {
 }
 
 function VersionsPanel({ status }: { status: Status }) {
+  const api = useRepoApi();
   const repo = status.repo!;
   const [policy, setPolicy] = useState<VersionPolicy | null>(null);
   const [keep, setKeep] = useState("");
@@ -268,6 +270,7 @@ function VersionsPanel({ status }: { status: Status }) {
 
 /** Início com o sistema, bandeja e abertura automática deste repositório. */
 function StartupPanel({ status }: { status: Status }) {
+  const api = useRepoApi();
   const repo = status.repo!;
   const [saved, setSaved] = useState<StartupSettings | null>(null);
   const [trayOnClose, setTrayOnClose] = useState(true);
@@ -278,13 +281,12 @@ function StartupPanel({ status }: { status: Status }) {
   const [saving, setSaving] = useState(false);
   const toast = useToast();
 
-  const otherRepo = saved?.autoOpen && saved.autoOpen.repo !== repo.path ? saved.autoOpen.repo : null;
   const thisReady = !!saved?.autoOpen && saved.autoOpen.repo === repo.path && saved.autoOpen.ready;
   const needsPassword = autoOpen && repo.encrypted && !thisReady;
 
   const load = async () => {
     try {
-      const s = await api.startupSettings();
+      const s = await api.startupSettings(repo.path);
       setSaved(s);
       setTrayOnClose(s.trayOnClose);
       setAutostart(s.autostart);
@@ -304,16 +306,13 @@ function StartupPanel({ status }: { status: Status }) {
   const save = async () => {
     setSaving(true);
     try {
-      // Desmarcar aqui só desliga a abertura automática se ela for deste repositório.
-      const keepOther = !autoOpen && otherRepo ? saved!.autoOpen : null;
       await api.setStartup({
+        path: repo.path,
         trayOnClose,
         autostart,
         autoOpen: autoOpen
           ? { repo: repo.path, mountPoint: mountPoint.trim() || null, passphrase: passphrase || null }
-          : keepOther
-            ? { repo: keepOther.repo, mountPoint: keepOther.mountPoint, passphrase: null }
-            : null,
+          : null,
       });
       setPassphrase("");
       toast("success", t("Preferências de inicialização salvas."));
@@ -340,11 +339,7 @@ function StartupPanel({ status }: { status: Status }) {
         <input type="checkbox" checked={autoOpen} onChange={(e) => setAutoOpen(e.target.checked)} />
         {t("Ao iniciar, abrir este repositório")}
       </label>
-      {otherRepo && !autoOpen && (
-        <p className="muted small">
-          {tx("Hoje o repositório aberto ao iniciar é {repo}.", { repo: <strong>{otherRepo}</strong> })}
-        </p>
-      )}
+
       {autoOpen && (
         <div className="indent">
           <label>

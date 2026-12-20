@@ -2,6 +2,7 @@
 
 ## [1.5.0](docs/onedrive.md) — em desenvolvimento
 
+- [Vários repositórios em uma janela](docs/multirepo.md) com montagens, filas e abertura automática independentes.
 - Novo backend Microsoft Graph com autorização por código de dispositivo e renovação via cofre do sistema.
 - Criação e reconexão no aplicativo e na CLI. A montagem utiliza o WinFsp existente no Windows.
 - Cada índice usa uma pasta própria do aplicativo no OneDrive. Restauração pela CLI e roteiro de teste com índice limpo.

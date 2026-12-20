@@ -9,6 +9,8 @@
 [Italiano](README.it.md) · [Deutsch](README.de.md) · [Русский](README.ru.md) · [日本語](README.ja.md) ·
 [中文](README.zh-CN.md)
 
+[Guia experimental para usar Telegram em T: e OneDrive em O: na mesma janela](docs/multirepo.md)
+
 Sistema de arquivos virtual, **criptografado** e **independente de provedor**, escrito em Rust.
 Seus arquivos viram blocos cifrados que podem ficar numa pasta ou HD externo, no **Telegram**, em
 qualquer **S3** (AWS, Backblaze B2, Cloudflare R2, Wasabi, MinIO…) ou num servidor **WebDAV**

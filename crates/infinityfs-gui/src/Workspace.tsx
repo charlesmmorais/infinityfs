@@ -1,7 +1,7 @@
 // Repositório aberto: cabeçalho (montagem, backup, fechar) e abas.
 
 import { useEffect, useState } from "react";
-import { api, backendLabel, errorMessage, human, LogEntry, MountPoints, rate, Status } from "./api";
+import { useRepoApi, backendLabel, errorMessage, human, LogEntry, MountPoints, rate, Status } from "./api";
 import type { RatePoint } from "./App";
 import FileBrowser from "./FileBrowser";
 import Monitor from "./Monitor";
@@ -13,6 +13,7 @@ import { t, tx } from "./i18n";
 type Tab = "files" | "transfers" | "maintenance";
 
 export default function Workspace(props: { status: Status; log: LogEntry[]; history: RatePoint[]; refresh: () => void }) {
+  const api = useRepoApi();
   const { status, history } = props;
   const repo = status.repo!;
   const [tab, setTab] = useState<Tab>("files");
@@ -52,7 +53,7 @@ export default function Workspace(props: { status: Status; log: LogEntry[]; hist
             <span className="up">↑ {rate(last.up)}</span>
             <span className="down">↓ {rate(last.down)}</span>
           </div>
-          <MountControl mountPoint={repo.mountPoint} refresh={props.refresh} />
+          <MountControl backend={repo.backend} mountPoint={repo.mountPoint} refresh={props.refresh} />
           <button
             onClick={() =>
               api
@@ -104,7 +105,8 @@ export default function Workspace(props: { status: Status; log: LogEntry[]; hist
   );
 }
 
-function MountControl({ mountPoint, refresh }: { mountPoint: string | null; refresh: () => void }) {
+function MountControl({ backend, mountPoint, refresh }: { backend: string; mountPoint: string | null; refresh: () => void }) {
+  const api = useRepoApi();
   const [points, setPoints] = useState<MountPoints | null>(null);
   const [choice, setChoice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -114,9 +116,10 @@ function MountControl({ mountPoint, refresh }: { mountPoint: string | null; refr
     if (mountPoint) return;
     api.mountPoints().then((p) => {
       setPoints(p);
-      setChoice((c) => c || p.default);
+      const preferred = backend === "onedrive" ? "O:" : "T:";
+      setChoice(p.free.includes(preferred) ? preferred : p.default);
     });
-  }, [mountPoint]);
+  }, [mountPoint, backend, api]);
 
   const run = async (f: () => Promise<unknown>, ok: string) => {
     setBusy(true);

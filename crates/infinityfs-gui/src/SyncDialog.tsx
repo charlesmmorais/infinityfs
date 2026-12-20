@@ -3,11 +3,11 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, human, SyncActionInfo, SyncMode, SyncResult } from "./api";
+import { useRepoApi, errorMessage, human, SyncActionInfo, SyncMode, SyncResult } from "./api";
 import { Modal, Progress, Spinner } from "./ui";
 import { t } from "./i18n";
 
-const LAST_KEY = "infinityfs.lastSync";
+
 
 function describe(a: SyncActionInfo): string {
   switch (a.kind) {
@@ -25,6 +25,8 @@ function describe(a: SyncActionInfo): string {
 }
 
 export default function SyncDialog(props: { cwd: string; onClose: (changed: boolean) => void }) {
+  const api = useRepoApi();
+  const LAST_KEY = "infinityfs.lastSync:" + api.repoPath;
   const last = (() => {
     try {
       return JSON.parse(localStorage.getItem(LAST_KEY) ?? "null") as { local: string; vdir: string; mode: SyncMode } | null;
@@ -43,7 +45,7 @@ export default function SyncDialog(props: { cwd: string; onClose: (changed: bool
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const un = listen<SyncActionInfo>("sync-action", (e) => setLive((l) => [...l, e.payload]));
+    const un = listen<SyncActionInfo>(`sync-action-${api.sessionId}`, (e) => setLive((l) => [...l, e.payload]));
     return () => {
       un.then((f) => f());
     };

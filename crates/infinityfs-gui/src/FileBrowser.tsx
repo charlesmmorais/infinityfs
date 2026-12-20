@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, Entry, errorMessage, fmtTime, human, joinPath, parentPath, Status } from "./api";
+import { useRepoApi, Entry, errorMessage, fmtTime, human, joinPath, parentPath, Status } from "./api";
 import SyncDialog from "./SyncDialog";
 import TrashDialog from "./TrashDialog";
 import { Modal, Spinner, useToast } from "./ui";
@@ -12,6 +12,7 @@ import VersionsDialog from "./VersionsDialog";
 import { t } from "./i18n";
 
 export default function FileBrowser({ status }: { status: Status }) {
+  const api = useRepoApi();
   const [cwd, setCwd] = useState("/");
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());

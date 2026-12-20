@@ -1,4 +1,4 @@
-name: OneDrive preview Windows x64
+name: MultiRepo preview Windows x64
 on:
   push:
     branches: [feat/infinityfs-1.5.0-onedrive]
@@ -39,7 +39,7 @@ jobs:
           $setup = @(Get-ChildItem target/release/bundle/nsis/*.exe)
           if ($setup.Count -ne 1) { throw "Expected one NSIS installer" }
           New-Item -ItemType Directory dist
-          $name = "InfinityFS-v1.5.0-OneDrive-Windows-x64-Experimental.exe"
+          $name = "InfinityFS-v1.5.0-MultiRepo-Windows-x64-Experimental.exe"
           Copy-Item $setup[0].FullName "dist/$name"
           foreach ($path in @($exe, "dist/$name")) {
             if ((Get-AuthenticodeSignature $path).Status -ne "NotSigned") { throw "Expected an unsigned build" }
@@ -49,7 +49,7 @@ jobs:
           "SHA256 $sha" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         with:
-          name: InfinityFS-v1.5.0-OneDrive-Windows-x64-Experimental
+          name: InfinityFS-v1.5.0-MultiRepo-Windows-x64-Experimental
           path: dist/*
           if-no-files-found: error
           retention-days: 14

@@ -1,3 +1,4 @@
+import { createContext, useContext, useMemo } from "react";
 // Ponte com o backend em Rust (comandos do Tauri) e utilidades de formatação.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -182,6 +183,7 @@ export interface StartupSettings {
 }
 
 export interface StartupReq {
+  path: string;
   trayOnClose: boolean;
   autostart: boolean;
   autoOpen: { repo: string; mountPoint: string | null; passphrase: string | null } | null;
@@ -221,9 +223,9 @@ export const api = {
     channel.onmessage = show;
     return invoke<void>("onedrive_login", { path, channel });
   },
-  openRepo: (path: string, passphrase: string | null) => invoke<void>("open_repo", { path, passphrase }),
-  closeRepo: (force: boolean) => invoke<void>("close_repo", { force }),
-  exitApp: () => invoke<void>("exit_app"),
+  openRepo: (path: string, passphrase: string | null) => invoke<number>("open_repo", { path, passphrase }),
+  sessions: () => invoke<SessionInfo[]>("sessions"),
+  closeAll: (force: boolean) => invoke<void>("close_all", { force }),
   loginStart: (repo: string, phone: string, apiHash: string, apiId?: number) =>
     invoke<void>("telegram_login_start", { repo, phone, apiHash, apiId: apiId ?? null }),
   telegramChats: (repo: string, apiId?: number) => invoke<Chat[]>("telegram_chats", { repo, apiId: apiId ?? null }),
@@ -231,35 +233,63 @@ export const api = {
     invoke<MigrateResult>("migrate_repo", { path, req, passphrase, deleteOld }),
   loginAnswer: (value: string) => invoke<void>("telegram_login_answer", { value }),
   loginCancel: () => invoke<void>("telegram_login_cancel"),
-  status: (logAfter: number) => invoke<Status>("status", { logAfter }),
-  listDir: (path: string) => invoke<Entry[]>("list_dir", { path }),
-  mkdir: (path: string) => invoke<void>("mkdir", { path }),
-  rename: (src: string, dst: string) => invoke<void>("rename", { src, dst }),
-  remove: (paths: string[]) => invoke<void>("delete", { paths }),
-  upload: (sources: string[], dest: string) => invoke<void>("upload", { sources, dest }),
-  download: (paths: string[], dest: string) => invoke<void>("download", { paths, dest }),
   mountPoints: () => invoke<MountPoints>("mount_points"),
-  startupSettings: () => invoke<StartupSettings>("startup_settings"),
+  startupSettings: (path: string) => invoke<StartupSettings>("startup_settings", { path }),
   setStartup: (req: StartupReq) => invoke<void>("set_startup", { req }),
   takeNotice: () => invoke<string | null>("take_notice"),
   setTrayLabels: (open: string, quit: string) => invoke<void>("set_tray_labels", { open, quit }),
-  mount: (mountPoint: string) => invoke<string>("mount", { mountPoint }),
-  unmount: () => invoke<void>("unmount"),
-  backupNow: () => invoke<void>("backup_now"),
-  verify: () => invoke<VerifyResult>("verify"),
-  gc: () => invoke<[number, number]>("gc"),
-  clearCache: () => invoke<void>("clear_cache"),
-  fileVersions: (path: string) => invoke<Version[]>("file_versions", { path }),
-  deletedFiles: (prefix: string) => invoke<Version[]>("deleted_files", { prefix }),
-  restoreVersion: (id: number, dest: string | null) => invoke<void>("restore_version", { id, dest }),
-  deleteVersion: (id: number) => invoke<void>("delete_version", { id }),
-  purgeDeleted: (paths: string[]) => invoke<number>("purge_deleted", { paths }),
-  downloadVersion: (id: number, dest: string) => invoke<string>("download_version", { id, dest }),
-  versionPolicy: () => invoke<VersionPolicy>("version_policy"),
-  setVersionPolicy: (policy: VersionPolicy) => invoke<number>("set_version_policy", { policy }),
-  syncFolder: (local: string, vdir: string, mode: SyncMode, del: boolean, dryRun: boolean) =>
-    invoke<SyncResult>("sync_folder", { local, vdir, mode, delete: del, dryRun }),
 };
+
+export interface SessionInfo {
+  id: number;
+  path: string;
+  name: string;
+  backend: string;
+  mountPoint: string | null;
+  pending: number;
+  closing: boolean;
+}
+
+export const SessionContext = createContext<SessionInfo | null>(null);
+
+// Cada ação captura o ID na aba de origem, inclusive diálogos assíncronos.
+function scopedApi(sessionId: number, repoPath: string) {
+  const call = <T>(cmd: string, args: Record<string, unknown> = {}) =>
+    invoke<T>(cmd, { ...args, sessionId });
+  return {
+    ...api, sessionId, repoPath,
+    closeRepo: (force: boolean) => call<void>("close_repo", { force }),
+    status: (logAfter: number) => call<Status>("status", { logAfter }),
+    listDir: (path: string) => call<Entry[]>("list_dir", { path }),
+    mkdir: (path: string) => call<void>("mkdir", { path }),
+    rename: (src: string, dst: string) => call<void>("rename", { src, dst }),
+    remove: (paths: string[]) => call<void>("delete", { paths }),
+    upload: (sources: string[], dest: string) => call<void>("upload", { sources, dest }),
+    download: (paths: string[], dest: string) => call<void>("download", { paths, dest }),
+    mount: (mountPoint: string) => call<string>("mount", { mountPoint }),
+    unmount: () => call<void>("unmount"),
+    backupNow: () => call<void>("backup_now"),
+    verify: () => call<VerifyResult>("verify"),
+    gc: () => call<[number, number]>("gc"),
+    clearCache: () => call<void>("clear_cache"),
+    fileVersions: (path: string) => call<Version[]>("file_versions", { path }),
+    deletedFiles: (prefix: string) => call<Version[]>("deleted_files", { prefix }),
+    restoreVersion: (id: number, dest: string | null) => call<void>("restore_version", { id, dest }),
+    deleteVersion: (id: number) => call<void>("delete_version", { id }),
+    purgeDeleted: (paths: string[]) => call<number>("purge_deleted", { paths }),
+    downloadVersion: (id: number, dest: string) => call<string>("download_version", { id, dest }),
+    versionPolicy: () => call<VersionPolicy>("version_policy"),
+    setVersionPolicy: (policy: VersionPolicy) => call<number>("set_version_policy", { policy }),
+    syncFolder: (local: string, vdir: string, mode: SyncMode, del: boolean, dryRun: boolean) =>
+      call<SyncResult>("sync_folder", { local, vdir, mode, delete: del, dryRun }),
+  };
+}
+
+export function useRepoApi() {
+  const session = useContext(SessionContext);
+  if (!session) throw new Error("Sessão ausente");
+  return useMemo(() => scopedApi(session.id, session.path), [session.id, session.path]);
+}
 
 // ---- formatação ----------------------------------------------------------------
 
