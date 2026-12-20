@@ -24,7 +24,7 @@ pela linha de comando.
 
 ## OneDrive no Windows · prévia 1.5.0
 
-A opção **OneDrive** usa o Microsoft Graph e a montagem WinFsp existente. Consulte o [guia de configuração e teste](docs/onedrive.md) para registrar o aplicativo, autorizar a conta e montar a unidade.
+A opção **OneDrive** usa o Microsoft Graph e a montagem WinFsp existente. Consulte o [guia de configuração e teste](docs/onedrive.md) para autorizar a conta e montar a unidade. O ID público do InfinityFS já vem configurado.
 
 ## Recursos
 

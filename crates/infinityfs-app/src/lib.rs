@@ -18,6 +18,14 @@ pub mod migrate;
 pub mod mount;
 pub mod sync;
 
+/// ID público do registro InfinityFS no Microsoft Entra. Nunca inclua segredos.
+pub const ONEDRIVE_CLIENT_ID: &str = "fffe2bb0-d55e-40e4-8379-9c84606ef222";
+
+/// Usado apenas na criação ou restauração. Reabrir preserva o registro salvo no índice.
+pub fn onedrive_client_id(value: Option<&str>) -> String {
+    value.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(ONEDRIVE_CLIENT_ID).to_owned()
+}
+
 pub const DB_FILE: &str = "index.db";
 pub const SESSION_FILE: &str = "telegram.session";
 /// Pasta do cache de blocos em disco, dentro do repositório.
@@ -630,6 +638,18 @@ mod tests {
         let repo = PathBuf::from("x");
         send(open_engine(&repo, || Ok(String::new())));
         send(create_repo(&repo, &BackendConfig::Local { path: "y".into() }, None, EngineOptions::default()));
+    }
+
+    #[test]
+    fn onedrive_default_and_override() {
+        assert_eq!(onedrive_client_id(None), ONEDRIVE_CLIENT_ID);
+        assert_eq!(onedrive_client_id(Some("   ")), ONEDRIVE_CLIENT_ID);
+        assert_eq!(onedrive_client_id(Some("  custom  ")), "custom");
+        let dir = tempfile::tempdir().unwrap();
+        let meta = MetadataStore::open(&dir.path().join("i.db")).unwrap();
+        let cfg = BackendConfig::OneDrive { client: "custom".into(), folder: "lab".into(), id: "abc".into() };
+        write_backend_config(&meta, &cfg).unwrap();
+        assert_eq!(read_backend_config(&meta).unwrap(), cfg);
     }
 
     #[test]

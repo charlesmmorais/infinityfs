@@ -227,7 +227,7 @@ pub async fn create_repo(req: NewRepo, channel: tauri::ipc::Channel<String>) -> 
             if req.passphrase.as_ref().is_some_and(|s| s.chars().count() < 12) {
                 return Err(CmdError::new("error", "use uma senha com pelo menos 12 caracteres"));
             }
-            let client = req.client_id.unwrap_or_default();
+            let client = infinityfs_app::onedrive_client_id(req.client_id.as_deref());
             let folder = req.folder.unwrap_or_default();
             let id = microsoft(&client, &folder, None, channel).await?;
             BackendConfig::OneDrive { client, folder, id }

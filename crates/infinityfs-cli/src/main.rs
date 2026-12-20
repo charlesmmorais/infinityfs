@@ -51,7 +51,7 @@ enum BackendKind {
 /// Onde ficam os blocos. Cada backend usa só as opções marcadas com o nome dele.
 #[derive(clap::Args, Default)]
 struct BackendArgs {
-    /// [onedrive] ID público do aplicativo no Microsoft Entra.
+    /// [onedrive] ID público opcional para substituir o registro padrão do InfinityFS.
     #[cfg(feature = "http")]
     #[arg(long, env = "INFINITYFS_ONEDRIVE_CLIENT_ID")]
     client_id: Option<String>,
@@ -1063,7 +1063,7 @@ async fn backend_config(kind: BackendKind, at: BackendArgs, _restore: bool) -> R
         }
         #[cfg(feature = "http")]
         BackendKind::Onedrive => {
-            let client = need(at.client_id, "--client-id")?;
+            let client = infinityfs_app::onedrive_client_id(at.client_id.as_deref());
             let folder = need(at.folder, "--folder")?;
             let id = infinityfs_backends::onedrive::authorize(&client, &folder, _restore.then_some(""), microsoft_code).await?;
             BackendConfig::OneDrive { client, folder, id }

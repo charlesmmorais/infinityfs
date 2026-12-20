@@ -36,7 +36,6 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
     if (backend === "telegram" && destKind === "new" && !channelName.trim()) return t("Dê um nome ao canal.");
     if (backend === "telegram" && destKind === "other" && !otherTarget.trim())
       return t("Informe o @nome ou o id do canal ou grupo.");
-    if (backend === "onedrive" && !clientId.trim()) return t("Informe o ID do aplicativo Microsoft Entra.");
     if (backend === "onedrive" && !/^[a-zA-Z0-9_-]{1,64}$/.test(folder.trim())) return t("Pasta remota: use letras sem acento, números, - ou _.");
     if (backend === "s3") {
       const p = s3Problem(s3);
@@ -132,9 +131,12 @@ export default function NewRepoDialog(props: { onCancel: () => void; onCreated: 
         </p>
         {backend === "onedrive" && (
           <>
-            <label>{t("ID do aplicativo Microsoft Entra")}
-              <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
-            </label>
+            <details>
+              <summary>{t("Avançado · Registro Microsoft Entra")}</summary>
+              <label>{t("ID do aplicativo personalizado (opcional)")}
+                <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder={t("Padrão do InfinityFS")} />
+              </label>
+            </details>
             <label>{t("Nova pasta dentro da pasta do aplicativo no OneDrive")}
               <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="projetos" />
             </label>
